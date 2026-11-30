@@ -1,0 +1,646 @@
+import { useEffect, useState } from 'react';
+import {
+  ActivityIndicator, Alert, ImageBackground, Linking, Modal, Platform, Pressable,
+  ScrollView, StatusBar, StyleSheet, Text, TextInput, View,
+} from 'react-native';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Ionicons } from '@expo/vector-icons';
+import MapView, { Marker, PROVIDER_GOOGLE } from 'react-native-maps';
+import Constants, { ExecutionEnvironment } from 'expo-constants';
+import {
+  addDay, addDays, addStop, apiUrl, categories, Category, checkTripDates, closing, dayLabel, Destination, destinations,
+  distance, examples, lodgingUrl, mapPlace, mapSearch, migrateV1, moveStopToDay, newId, Place, reason, recommended,
+  removeDay, removeStop, reorderStop, request, todayString, Transport, transportModes, Trip, tripDates, tripDays, withDates,
+} from './src/travel';
+import { DateField } from './src/DatePicker';
+
+type Tab = 'Explore' | 'Map' | 'Itinerary' | 'Transport' | 'Stays';
+type Icon = keyof typeof Ionicons.glyphMap;
+type Editor = { id?: string; name: string; start: string; end: string; error: string };
+const STORAGE_KEY = 'wayfarer-trips-v2';
+const LEGACY_KEY = 'wayfarer-itineraries-v1';
+const tabs: [Tab, Icon][] = [
+  ['Explore', 'compass-outline'], ['Map', 'map-outline'], ['Itinerary', 'calendar-outline'],
+  ['Transport', 'train-outline'], ['Stays', 'bed-outline'],
+];
+const categoryIcons: Record<Category, Icon> = {
+  Attractions: 'sparkles-outline', Museums: 'business-outline', Food: 'restaurant-outline', Outdoors: 'leaf-outline',
+};
+const green = '#123b34';
+function open(url: string) {
+  if (!/^https:\/\//i.test(url)) return;
+  void Linking.openURL(url).catch(() => Alert.alert('Could not open link', 'Try again in a moment.'));
+}
+function Action({ label, onPress, small = false, secondary = false }: {
+  label: string; onPress: () => void; small?: boolean; secondary?: boolean;
+}) {
+  return <Pressable accessibilityRole="button" onPress={onPress} style={[s.action, small && s.small, secondary && s.secondary]}>
+    <Text style={secondary ? s.secondaryText : s.actionText}>{label}</Text>
+  </Pressable>;
+}
+function Chips<T extends string>({ values, selected, onSelect }: { values: T[]; selected: T; onSelect: (value: T) => void }) {
+  return <View style={s.chips}>{values.map(value =>
+    <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: value === selected }}
+      onPress={() => onSelect(value)} style={[s.chip, value === selected && s.chipOn]}>
+      <Text style={value === selected ? s.chipTextOn : s.chipText}>{value}</Text>
+    </Pressable>)}</View>;
+}
+function Field({ value, change, placeholder, label, maxLength }: {
+  value: string; change: (value: string) => void; placeholder: string; label?: string; maxLength?: number;
+}) {
+  return <View style={s.field}>
+    {label && <Text style={s.label}>{label}</Text>}
+    <TextInput accessibilityLabel={label || placeholder} value={value} onChangeText={change} autoCorrect={false}
+      maxLength={maxLength} placeholder={placeholder} placeholderTextColor="#64736e" style={s.input} />
+  </View>;
+}
+function Stepper({ label, value, min, max, onChange }: {
+  label: string; value: number; min: number; max: number; onChange: (value: number) => void;
+}) {
+  return <View style={s.field}>
+    <Text style={s.label}>{label}</Text>
+    <View style={s.stepper}>
+      <Pressable accessibilityRole="button" accessibilityLabel={'Fewer ' + label.toLowerCase()} disabled={value <= min}
+        onPress={() => onChange(value - 1)} style={[s.stepButton, value <= min && s.dim]}>
+        <Ionicons name="remove" size={20} color={green} /></Pressable>
+      <Text style={s.stepValue} accessibilityLiveRegion="polite">{value}</Text>
+      <Pressable accessibilityRole="button" accessibilityLabel={'More ' + label.toLowerCase()} disabled={value >= max}
+        onPress={() => onChange(value + 1)} style={[s.stepButton, value >= max && s.dim]}>
+        <Ionicons name="add" size={20} color={green} /></Pressable>
+    </View>
+  </View>;
+}
+function PlaceRow({ place, icon = 'location-outline', note, detail, onPress }: {
+  place: Place; icon?: Icon; note?: string; detail?: string; onPress: () => void;
+}) {
+  return <Pressable accessibilityRole="button" style={s.row} onPress={onPress}>
+    <View style={s.rowIcon}><Ionicons name={icon} color={green} size={20} /></View>
+    <View style={s.flex}>
+      <Text style={s.rowTitle}>{place.title}</Text>
+      {!!place.address && <Text style={s.muted} numberOfLines={2}>{place.address}</Text>}
+      {!!note && <Text style={s.note}>{note}</Text>}
+      {!!detail && <Text style={s.why}>{detail}</Text>}
+    </View>
+    <Ionicons name="chevron-forward" size={17} color="#61736c" />
+  </Pressable>;
+}
+const summary = (p: Place) => [
+  p.rating !== undefined ? '★ ' + p.rating.toFixed(1) + (p.reviews ? ' (' + p.reviews.toLocaleString() + ')' : '') : '',
+  p.example ? 'Sample place' : closing(p),
+].filter(Boolean).join('  ·  ');
+const validTrip = (t: any): t is Trip => Boolean(t && typeof t.id === 'string' && typeof t.destinationId === 'string' &&
+  Array.isArray(t.stops) && Number.isInteger(t.days));
+
+function TravelApp() {
+  const [city, setCity] = useState<Destination>(destinations[0]);
+  const [tab, setTab] = useState<Tab>('Explore');
+  const [category, setCategory] = useState<Category>('Attractions');
+  const [livePlaces, setLivePlaces] = useState<Place[]>();
+  const [loading, setLoading] = useState(false);
+  const [exploreError, setExploreError] = useState('');
+  const [refresh, setRefresh] = useState(0);
+  const [selected, setSelected] = useState<Place>();
+  const [picker, setPicker] = useState<'destination' | 'address'>();
+  const [query, setQuery] = useState('');
+  const [options, setOptions] = useState<Place[]>();
+  const [searchError, setSearchError] = useState('');
+  const [searching, setSearching] = useState(false);
+  const [stay, setStay] = useState<Place>();
+  const [mode, setMode] = useState<Transport>('Bus');
+  const [nearby, setNearby] = useState<Place[]>();
+  const [transportError, setTransportError] = useState('');
+  const [finding, setFinding] = useState(false);
+  const [trips, setTrips] = useState<Trip[]>([]);
+  const [activeTripId, setActiveTripId] = useState<string>();
+  const [editor, setEditor] = useState<Editor>();
+  const [hydrated, setHydrated] = useState(false);
+  const [cache, setCache] = useState<Record<string, Place>>({});
+  const [missing, setMissing] = useState<string[]>([]);
+  const [planDay, setPlanDay] = useState('1');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [guests, setGuests] = useState(2);
+  const [storageError, setStorageError] = useState('');
+  const [lodgingError, setLodgingError] = useState('');
+  const cityTrips = trips.filter(t => t.destinationId === city.id);
+  const trip = cityTrips.find(t => t.id === activeTripId) ?? cityTrips[0];
+  const days = trip ? tripDays(trip) : 1;
+  const day = Math.min(Math.max(1, Number(planDay) || 1), days);
+  const places = livePlaces ?? examples(city.id, category);
+  const picks = recommended(places);
+  const more = places.filter(place => !picks.includes(place));
+  const cityLabel = [city.title, city.region || (city.address !== city.title ? city.address : '')].filter(Boolean).join(', ');
+  const destinationOf = (t: Trip): Destination | undefined => t.example ?? (t.destinationId === city.id ? city : cache[t.destinationId]);
+  const tripName = (t: Trip) => t.name.trim() || 'Trip to ' + (destinationOf(t)?.title ?? 'your destination');
+  const liveVisible = Boolean(livePlaces || selected && !selected.example || nearby?.length || options?.some(p => !p.example) ||
+    stay && !stay.example || (!city.example) || tab === 'Itinerary' && (trip?.stops.some(item => !item.example) || trips.some(t => !t.example)));
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      let destinationId: string | undefined;
+      try {
+        const raw = await AsyncStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const stored = JSON.parse(raw);
+          if (!active) return;
+          setTrips(Array.isArray(stored.trips) ? stored.trips.filter(validTrip) : []);
+          setActiveTripId(typeof stored.activeTripId === 'string' ? stored.activeTripId : undefined);
+          destinationId = stored.destinationId;
+        } else {
+          // Version 1 kept one stop list per city. Convert it once; the old key is left in place as a backup.
+          const legacy = await AsyncStorage.getItem(LEGACY_KEY);
+          if (legacy && active) {
+            const migrated = migrateV1(JSON.parse(legacy));
+            setTrips(migrated.trips);
+            destinationId = migrated.destinationId;
+          }
+        }
+      } catch {
+        if (active) setStorageError('Saved trips could not be loaded.');
+      }
+      if (!active) return;
+      setHydrated(true);
+      const featured = destinations.find(d => d.id === destinationId);
+      if (featured) setCity(featured);
+      else if (destinationId && apiUrl) {
+        try {
+          const place = await request<Place>('/place/' + encodeURIComponent(destinationId));
+          if (active) setCity(old => old.id === destinations[0].id ? place : old);
+        } catch {
+          if (active) setStorageError('Your previous destination could not be reopened.');
+        }
+      }
+    })();
+    return () => { active = false; };
+  }, []);
+  useEffect(() => {
+    if (hydrated) {
+      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify({ trips, activeTripId, destinationId: city.id }))
+        .catch(() => setStorageError('Trip changes could not be saved on this device.'));
+    }
+  }, [hydrated, trips, activeTripId, city.id]);
+
+  useEffect(() => {
+    if (!apiUrl) return;
+    const controller = new AbortController();
+    setLoading(true);
+    setExploreError('');
+    request<Place[]>('/explore', { point: city.point, category }, controller.signal)
+      .then(result => {
+        if (controller.signal.aborted) return;
+        setLivePlaces(result);
+        setCache(old => ({ ...old, ...Object.fromEntries(result.map(p => [p.id, p])) }));
+      }).catch(error => {
+        if (!controller.signal.aborted) setExploreError(error.message);
+      }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [city, category, refresh]);
+
+  useEffect(() => {
+    if (!picker || !apiUrl || query.trim().length < 3) {
+      setSearching(false);
+      return;
+    }
+    const controller = new AbortController();
+    setSearching(true);
+    const timer = setTimeout(() => {
+      const text = query.trim() + (picker === 'address' ? ', ' + cityLabel : '');
+      request<Place[]>('/' + picker, { query: text }, controller.signal)
+        .then(result => { if (!controller.signal.aborted) setOptions(result); })
+        .catch(error => { if (!controller.signal.aborted) setSearchError(error.message); })
+        .finally(() => { if (!controller.signal.aborted) setSearching(false); });
+    }, 450);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [picker, query, cityLabel]);
+
+  useEffect(() => {
+    if (!apiUrl || !stay || stay.example) return;
+    const controller = new AbortController();
+    setFinding(true);
+    request<Place[]>('/nearby', { point: stay.point, mode }, controller.signal)
+      .then(result => {
+        if (!controller.signal.aborted) setNearby(result.sort((a, b) => distance(stay.point, a.point) - distance(stay.point, b.point)));
+      }).catch(error => {
+        if (!controller.signal.aborted) setTransportError(error.message);
+      }).finally(() => { if (!controller.signal.aborted) setFinding(false); });
+    return () => controller.abort();
+  }, [mode, stay]);
+
+  // Live stops and trip destinations are saved by place ID only; fetch their details when the itinerary is shown.
+  useEffect(() => {
+    if (tab !== 'Itinerary' || !apiUrl) return;
+    const controller = new AbortController();
+    const wanted = [
+      ...(trip?.stops ?? []).filter(item => !item.example).map(item => item.id),
+      ...trips.filter(t => !t.example && t.destinationId !== city.id).map(t => t.destinationId),
+    ];
+    const batch = [...new Set(wanted)].filter(id => !cache[id] && !missing.includes(id)).slice(0, 8);
+    if (!batch.length) return;
+    void Promise.allSettled(batch.map(id =>
+      request<Place>('/place/' + encodeURIComponent(id), undefined, controller.signal),
+    )).then(results => {
+      if (controller.signal.aborted) return;
+      const loaded: Record<string, Place> = {};
+      const failed: string[] = [];
+      results.forEach((result, i) => {
+        if (result.status === 'fulfilled') loaded[batch[i]] = result.value;
+        else failed.push(batch[i]);
+      });
+      if (Object.keys(loaded).length) setCache(old => ({ ...old, ...loaded }));
+      if (failed.length) setMissing(old => [...old, ...failed]);
+    });
+    return () => controller.abort();
+  }, [tab, city.id, trip, trips, cache, missing]);
+
+  // Offer the active trip's dates as the default lodging search.
+  useEffect(() => {
+    if (trip?.start && trip.end && trip.start >= todayString() && trip.end > trip.start) {
+      setFrom(trip.start); setTo(trip.end);
+    }
+  }, [trip?.id, trip?.start, trip?.end]);
+
+  function changePicker(value: 'destination' | 'address') {
+    setQuery(''); setOptions(undefined); setSearchError(''); setPicker(value);
+  }
+  function resetTransport() {
+    setNearby(undefined); setTransportError(''); setFinding(false);
+  }
+  function chooseDestination(place: Destination, nextTab: Tab = 'Explore') {
+    if (place.id !== city.id) {
+      setLivePlaces(undefined); setExploreError(''); setStay(undefined); resetTransport();
+      setCity(place); setPlanDay('1');
+    }
+    setTab(nextTab);
+    setPicker(undefined);
+  }
+  function chooseStay(place: Place) {
+    resetTransport(); setStay(place); setPicker(undefined);
+  }
+  function switchCategory(value: Category) {
+    if (value === category) return;
+    setLivePlaces(undefined); setExploreError(''); setCategory(value);
+  }
+  function updateTrip(id: string, change: (trip: Trip) => Trip) {
+    setTrips(old => old.map(t => t.id === id ? change(t) : t));
+  }
+  function blankTrip(): Trip {
+    return { id: newId(), name: '', destinationId: city.id, example: city.example ? city : undefined, days: 1, stops: [] };
+  }
+  function save(place: Place) {
+    if (!hydrated) return;
+    setCache(old => ({ ...old, [place.id]: place }));
+    if (trip) updateTrip(trip.id, t => addStop(t, place, day));
+    else {
+      const created = addStop(blankTrip(), place, 1);
+      setTrips(old => [...old, created]);
+      setActiveTripId(created.id);
+    }
+    setSelected(undefined); setTab('Itinerary');
+  }
+  function openTrip(t: Trip) {
+    setActiveTripId(t.id); setPlanDay('1');
+    const place = destinationOf(t);
+    if (place) { chooseDestination(place, 'Itinerary'); return; }
+    if (!apiUrl) { setStorageError('Connect live search to reopen this trip.'); return; }
+    request<Place>('/place/' + encodeURIComponent(t.destinationId))
+      .then(result => { setCache(old => ({ ...old, [result.id]: result })); chooseDestination(result, 'Itinerary'); })
+      .catch(() => setStorageError('This trip’s destination could not be loaded. Try again.'));
+  }
+  function saveEditor() {
+    if (!editor) return;
+    const error = checkTripDates(editor.start, editor.end);
+    if (error) { setEditor({ ...editor, error }); return; }
+    const name = editor.name.trim();
+    if (editor.id) updateTrip(editor.id, t => withDates({ ...t, name }, editor.start, editor.end));
+    else {
+      const created = withDates({ ...blankTrip(), name }, editor.start, editor.end);
+      setTrips(old => [...old, created]);
+      setActiveTripId(created.id);
+      setPlanDay('1');
+    }
+    setEditor(undefined); setTab('Itinerary');
+  }
+  function deleteTrip(id: string) {
+    Alert.alert('Delete this trip?', 'Its saved stops will be removed from this device.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: () => {
+        setTrips(old => old.filter(t => t.id !== id)); setEditor(undefined); setPlanDay('1');
+      } },
+    ]);
+  }
+  function confirmRemoveDay() {
+    if (!trip) return;
+    const id = trip.id;
+    const count = trip.stops.filter(item => item.day === day).length;
+    const run = () => { updateTrip(id, t => removeDay(t, day)); setPlanDay(String(Math.max(1, day - 1))); };
+    if (!count) { run(); return; }
+    Alert.alert('Remove day ' + day + '?', count + (count === 1 ? ' stop' : ' stops') + ' on this day will also be removed.', [
+      { text: 'Cancel', style: 'cancel' }, { text: 'Remove', style: 'destructive', onPress: run },
+    ]);
+  }
+  function searchLodging(provider: 'Hotels' | 'Airbnb') {
+    if (!from || !to || from < todayString() || to <= from || guests < 1 || guests > 16) {
+      setLodgingError('Choose a check-in date from today on and a later check-out date.'); return;
+    }
+    setLodgingError(''); open(lodgingUrl(provider, cityLabel, from, to, String(guests)));
+  }
+
+  const expoGo = Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
+  const googleOnIos = Platform.OS === 'ios' && !expoGo && Constants.expoConfig?.extra?.iosGoogleMapEnabled;
+  const mapEnabled = (Platform.OS === 'ios' && ((!livePlaces && (!stay || stay.example) && city.example) || googleOnIos)) ||
+    (Platform.OS === 'android' && (expoGo || Constants.expoConfig?.extra?.androidMapEnabled));
+  const visibleItems = trip ? trip.stops.filter(item => item.day === day) : [];
+  const demoStay: Place = { id: 'sample-stay', title: 'Sample stay near Toronto Union Station', point: { latitude: 43.644, longitude: -79.391 }, example: true };
+  const filters = <Chips values={categories} selected={category} onSelect={switchCategory} />;
+  const dayPicker = <>
+    <Chips values={Array.from({ length: days }, (_, i) => String(i + 1))} selected={String(day)} onSelect={setPlanDay} />
+    {!!trip?.start && <Text style={s.note}>{dayLabel(trip, day)}</Text>}
+  </>;
+  const today = todayString();
+
+  return <SafeAreaView style={s.shell}>
+    <StatusBar barStyle="dark-content" backgroundColor="#f6f6ef" />
+    <View style={s.top}>
+      <View style={s.brandIcon}><Ionicons name="compass" color="#fff" size={23} /></View>
+      <Text style={s.brand}>Wayfarer</Text>
+      <Pressable accessibilityRole="button" onPress={() => changePicker('destination')} style={s.cityButton}>
+        <Ionicons name="location-outline" size={16} color={green} />
+        <Text style={s.cityText} numberOfLines={1}>{city.title}</Text>
+        <Ionicons name="chevron-down" size={14} color={green} />
+      </Pressable>
+    </View>
+    <ScrollView style={s.flex} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" key={tab}>
+      {tab === 'Explore' && <>
+        <ImageBackground source={city.id === 'toronto' ? require('./assets/toronto.jpg') : undefined}
+          imageStyle={s.heroImage} style={s.heroImage}>
+          <View style={s.hero}>
+            <Text style={s.heroRegion}>{city.region || city.address || 'Your destination'}</Text>
+            <Text style={s.heroTitle}>{city.title}</Text>
+            <Pressable accessibilityRole="button" onPress={() => changePicker('destination')} style={s.heroButton}>
+              <Ionicons name="search" size={17} color={green} />
+              <Text style={s.chipText}>Find a destination</Text>
+            </Pressable>
+          </View>
+        </ImageBackground>
+        <Text style={s.heading}>Discover {city.title}</Text>
+        {filters}
+        {loading && <ActivityIndicator color={green} />}
+        {!!exploreError && <View style={s.card}><Text style={s.error}>{exploreError}</Text>
+          <Action label="Retry search" onPress={() => setRefresh(n => n + 1)} small /></View>}
+        {!livePlaces && !loading && <Text style={s.muted}>Sample guide · Live ratings and hours require a connected service.</Text>}
+        {!!picks.length && <Text style={s.subheading}>Suggested places</Text>}
+        {picks.map(place => <PlaceRow key={place.id} place={place} icon={categoryIcons[category]} note={summary(place)}
+          detail={reason(place)} onPress={() => setSelected(place)} />)}
+        {!loading && !places.length && <Text style={s.muted}>No places found for this category.</Text>}
+        {!!more.length && <>
+          <Text style={s.subheading}>More places</Text>
+          {more.map(place => <PlaceRow key={place.id} place={place} icon={categoryIcons[category]} note={summary(place)}
+            onPress={() => setSelected(place)} />)}
+        </>}
+      </>}
+      {tab === 'Map' && <>
+        <Text style={s.heading}>Explore the map</Text>
+        {filters}
+        {mapEnabled ? <MapView provider={googleOnIos ? PROVIDER_GOOGLE : undefined}
+          key={city.id + category} style={s.map} initialRegion={{ ...city.point, latitudeDelta: 0.09, longitudeDelta: 0.09 }}
+          accessibilityLabel={'Map of ' + city.title}>
+          {places.map(place => <Marker key={place.id} coordinate={place.point} title={place.title} onPress={() => setSelected(place)} />)}
+          {stay && (stay.example || Platform.OS === 'android' || googleOnIos) && <Marker coordinate={stay.point} title="Your stay" pinColor="#ce7b40" />}
+        </MapView> : <Action label={'Open map of ' + city.title} onPress={() => open(mapSearch(cityLabel))} />}
+        {loading && <ActivityIndicator color={green} />}
+        {!!exploreError && <Text style={s.error}>{exploreError}</Text>}
+        {places.map(place => <PlaceRow key={place.id} place={place} note={summary(place)} onPress={() => setSelected(place)} />)}
+      </>}
+      {tab === 'Itinerary' && <>
+        {!hydrated && <ActivityIndicator color={green} />}
+        {!!storageError && <Text style={s.error}>{storageError}</Text>}
+        {hydrated && !trip && <>
+          <Text style={s.heading}>Plan a trip to {city.title}</Text>
+          <View style={s.card}>
+            <Text style={s.rowTitle}>No trip yet</Text>
+            <Text style={s.muted}>Create a trip with your dates, or save a place from Explore to start one.</Text>
+            <View style={s.chips}>
+              <Action small label="Create trip" onPress={() => setEditor({ name: '', start: '', end: '', error: '' })} />
+              <Action small secondary label="Explore places" onPress={() => setTab('Explore')} />
+            </View>
+          </View>
+        </>}
+        {hydrated && trip && <>
+          <Text style={s.heading}>{tripName(trip)}</Text>
+          <View style={s.tripBar}>
+            <Ionicons name="calendar-outline" size={17} color={green} />
+            <Text style={[s.muted, s.flex]}>{tripDates(trip)}</Text>
+            <Action small secondary label="Edit trip" onPress={() =>
+              setEditor({ id: trip.id, name: trip.name, start: trip.start ?? '', end: trip.end ?? '', error: '' })} />
+          </View>
+          {dayPicker}
+          {!trip.start && <View style={s.chips}>
+            {days < 30 && <Action small secondary label="Add a day" onPress={() => {
+              updateTrip(trip.id, addDay); setPlanDay(String(days + 1));
+            }} />}
+            {days > 1 && <Action small secondary label={'Remove day ' + day} onPress={confirmRemoveDay} />}
+          </View>}
+          {!visibleItems.length && <View style={s.card}>
+            <Text style={s.rowTitle}>{dayLabel(trip, day)} is open</Text>
+            <Text style={s.muted}>Pick a place in Explore to add a stop.</Text>
+            <Action label="Explore places" onPress={() => setTab('Explore')} small />
+          </View>}
+          {visibleItems.some(item => missing.includes(item.id)) && <Action small label="Retry place details" onPress={() => setMissing([])} />}
+          {visibleItems.map((item, index) => {
+            const place = item.example ?? cache[item.id];
+            return <View style={s.card} key={item.id}>
+              {place ? <PlaceRow place={place} note={summary(place)} onPress={() => setSelected(place)} /> :
+                <Text style={s.muted}>{missing.includes(item.id) || !apiUrl ? 'Place details unavailable' : 'Loading saved place…'}</Text>}
+              <View style={s.chips}>
+                {!!index && <Action small secondary label="Move up" onPress={() => updateTrip(trip.id, t => reorderStop(t, item.id, -1))} />}
+                {index + 1 < visibleItems.length && <Action small secondary label="Move down" onPress={() => updateTrip(trip.id, t => reorderStop(t, item.id, 1))} />}
+                {day > 1 && <Action small secondary label={'To day ' + (day - 1)} onPress={() => updateTrip(trip.id, t => moveStopToDay(t, item.id, day - 1))} />}
+                {day < days && <Action small secondary label={'To day ' + (day + 1)} onPress={() => updateTrip(trip.id, t => moveStopToDay(t, item.id, day + 1))} />}
+                <Action small secondary label="Remove" onPress={() => updateTrip(trip.id, t => removeStop(t, item.id))} />
+              </View>
+            </View>;
+          })}
+          <Action small secondary label="New trip" onPress={() => setEditor({ name: '', start: '', end: '', error: '' })} />
+        </>}
+        {hydrated && trips.length > (trip ? 1 : 0) && <>
+          <Text style={s.subheading}>Your trips</Text>
+          {trips.filter(t => t.id !== trip?.id).map(t => <Pressable key={t.id} accessibilityRole="button" style={s.row} onPress={() => openTrip(t)}>
+            <View style={s.rowIcon}><Ionicons name="airplane-outline" color={green} size={20} /></View>
+            <View style={s.flex}>
+              <Text style={s.rowTitle}>{tripName(t)}</Text>
+              <Text style={s.muted}>{[destinationOf(t)?.title, tripDates(t)].filter(Boolean).join(' · ')}</Text>
+              <Text style={s.note}>{t.stops.length} {t.stops.length === 1 ? 'stop' : 'stops'}</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={17} color="#61736c" />
+          </Pressable>)}
+        </>}
+        {hydrated && <Text style={s.muted}>Your trips are saved on this device.</Text>}
+      </>}
+      {tab === 'Transport' && <>
+        <Text style={s.heading}>Getting around</Text>
+        <View style={s.card}>
+          <Text style={s.rowTitle}>Where are you staying?</Text>
+          <Text style={s.muted}>{stay?.title ?? 'Choose a hotel or enter an address to find nearby transport.'}</Text>
+          <Action label={stay ? 'Change stay' : 'Set stay location'} small onPress={() => changePicker('address')} />
+        </View>
+        <Chips values={transportModes} selected={mode} onSelect={value => { if (value !== mode) { resetTransport(); setMode(value); } }} />
+        {finding && <ActivityIndicator color={green} />}
+        {!!transportError && <Text style={s.error}>{transportError}</Text>}
+        {nearby?.length === 0 && <Text style={s.muted}>No {mode.toLowerCase()} options found within 12 km.</Text>}
+        {nearby?.map(place => <PlaceRow key={place.id} place={place}
+          note={stay ? distance(stay.point, place.point).toFixed(2) + ' km away · straight-line distance' : undefined}
+          onPress={() => setSelected(place)} />)}
+        {stay?.example && <Action label={'Search nearby ' + mode.toLowerCase() + ' in Maps'}
+          onPress={() => open(mapSearch(({ Bus: 'bus stops', Train: 'train stations', 'Car rental': 'car rental' })[mode] +
+            ' near ' + stay.point.latitude + ',' + stay.point.longitude))} />}
+        <Text style={s.subheading}>Rideshare</Text>
+        <View style={s.card}><Text style={s.rowTitle}>Uber and Lyft</Text>
+          <Text style={s.muted}>Reservations will be available after setup.</Text></View>
+      </>}
+      {tab === 'Stays' && <>
+        <Text style={s.heading}>Find a stay</Text>
+        <Text style={s.muted}>Search hotels and vacation rentals in {city.title} for your dates.</Text>
+        <View style={s.card}>
+          <DateField label="Check-in" value={from} min={today} onChange={value => {
+            setFrom(value); if (value && to && to <= value) setTo('');
+          }} />
+          <DateField label="Check-out" value={to} min={addDays(from || today, 1)} onChange={setTo} />
+          <Stepper label="Adults" value={guests} min={1} max={16} onChange={setGuests} />
+          {!!lodgingError && <Text style={s.error}>{lodgingError}</Text>}
+          <Action label="View available hotels on Booking.com" onPress={() => searchLodging('Hotels')} />
+          <Action label="View available stays on Airbnb" onPress={() => searchLodging('Airbnb')} />
+        </View>
+        <Text style={s.muted}>Availability, prices, and reservations are shown on the provider’s site.</Text>
+      </>}
+      {liveVisible && <Text style={s.attribution}>Google Maps</Text>}
+    </ScrollView>
+    <View style={s.nav}>
+      {tabs.map(([label, icon]) => <Pressable accessibilityRole="tab" accessibilityState={{ selected: tab === label }}
+        key={label} onPress={() => setTab(label)} style={s.navItem}>
+        <View style={[s.navIcon, tab === label && s.navActive]}><Ionicons name={icon} size={22} color={tab === label ? green : '#576b63'} /></View>
+        <Text style={[s.navLabel, tab === label && s.navLabelOn]}>{label}</Text>
+      </Pressable>)}
+    </View>
+
+    <Modal visible={Boolean(picker)} animationType="slide" onRequestClose={() => setPicker(undefined)}>
+      <SafeAreaView style={s.shell}>
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.content}>
+          <View style={s.modalHeader}><Text style={s.heading}>{picker === 'address' ? 'Set stay location' : 'Choose a destination'}</Text>
+            <Action small label="Close" onPress={() => setPicker(undefined)} /></View>
+          <Field value={query} change={value => { setOptions(undefined); setSearchError(''); setQuery(value); }}
+            placeholder={picker === 'address' ? 'Hotel name or full address' : 'Search for a city'} />
+          {searching && <ActivityIndicator color={green} />}
+          {!!searchError && <Text style={s.error}>{searchError}</Text>}
+          {options?.length === 0 && <Text style={s.muted}>No matches found. Try a more specific search.</Text>}
+          {options?.map(place => <PlaceRow key={place.id} place={place}
+            onPress={() => picker === 'address' ? chooseStay(place) : chooseDestination(place)} />)}
+          {picker === 'destination' && <>
+            <Text style={s.subheading}>{apiUrl ? 'Featured destinations' : 'Sample destinations'}</Text>
+            {destinations.filter(p => apiUrl || p.title.toLowerCase().includes(query.toLowerCase().trim()))
+              .map(place => <PlaceRow place={place} key={place.id} note={place.region} onPress={() => chooseDestination(place)} />)}
+            {!apiUrl && <Text style={s.muted}>Connect live search to look up more cities.</Text>}
+          </>}
+          {!apiUrl && picker === 'address' && <>
+            <Text style={s.muted}>Connect live search to find transportation around a specific address.</Text>
+            {!!query.trim() && <Action label="Find this address in Maps" onPress={() => open(mapSearch(query.trim() + ', ' + cityLabel))} />}
+            {city.id === 'toronto' && <PlaceRow place={demoStay} onPress={() => chooseStay(demoStay)} />}
+          </>}
+          {!!options?.length && <Text style={s.attribution}>Google Maps</Text>}
+        </ScrollView>
+      </SafeAreaView>
+    </Modal>
+    <Modal visible={Boolean(selected)} animationType="slide" onRequestClose={() => setSelected(undefined)}>
+      <SafeAreaView style={s.shell}>
+        {selected && <ScrollView contentContainerStyle={s.content}>
+          <View style={s.modalHeader}><Text style={s.detailTitle}>{selected.title}</Text>
+            <Action label="Close" small onPress={() => setSelected(undefined)} /></View>
+          <Text style={s.note}>{summary(selected)}</Text>
+          {!!reason(selected) && <Text style={s.why}>{reason(selected)}</Text>}
+          {!!selected.address && <Text style={s.muted}>{selected.address}</Text>}
+          <Action label={stay ? 'Directions from your stay' : 'Open in Google Maps'} onPress={() => open(mapPlace(selected, stay?.point))} />
+          {!!selected.website && <Action small label="Visit website" onPress={() => open(selected.website!)} />}
+          {!!selected.hours?.length && <View style={s.card}>
+            <Text style={s.subheading}>Regular hours</Text>
+            {selected.hours.map((hours, i) => <Text style={s.muted} key={i}>{hours}</Text>)}
+          </View>}
+          <View style={s.card}>
+            <Text style={s.subheading}>Add to {trip ? tripName(trip) : 'a new trip'}</Text>
+            {dayPicker}
+            <Action label={'Save to day ' + day} onPress={() => save(selected)} />
+          </View>
+          {!selected.example && <Text style={s.attribution}>Google Maps</Text>}
+        </ScrollView>}
+      </SafeAreaView>
+    </Modal>
+    <Modal visible={Boolean(editor)} animationType="slide" onRequestClose={() => setEditor(undefined)}>
+      <SafeAreaView style={s.shell}>
+        {editor && <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.content}>
+          <View style={s.modalHeader}><Text style={s.heading}>{editor.id ? 'Edit trip' : 'New trip to ' + city.title}</Text>
+            <Action small label="Close" onPress={() => setEditor(undefined)} /></View>
+          <Field label="Trip name (optional)" placeholder={'Trip to ' + city.title} maxLength={60} value={editor.name}
+            change={name => setEditor({ ...editor, name })} />
+          <DateField label="Start date" value={editor.start}
+            onChange={start => setEditor({ ...editor, start, end: editor.end && start && editor.end < start ? '' : editor.end, error: '' })} />
+          <DateField label="End date" value={editor.end} min={editor.start || undefined}
+            max={editor.start ? addDays(editor.start, 29) : undefined} onChange={end => setEditor({ ...editor, end, error: '' })} />
+          <Text style={s.muted}>Dates are optional. Without them, add days as you plan. Trips can be up to 30 days.</Text>
+          {!!editor.id && trip?.id === editor.id && !!editor.start && !!editor.end &&
+            trip.stops.some(item => item.day > checkDays(editor.start, editor.end)) &&
+            <Text style={s.note}>Stops on days past the new end date will move to the last day.</Text>}
+          {!!editor.error && <Text style={s.error}>{editor.error}</Text>}
+          <Action label={editor.id ? 'Save changes' : 'Create trip'} onPress={saveEditor} />
+          {!!editor.id && <Action secondary label="Delete trip" onPress={() => deleteTrip(editor.id!)} />}
+        </ScrollView>}
+      </SafeAreaView>
+    </Modal>
+  </SafeAreaView>;
+}
+const checkDays = (start: string, end: string) => checkTripDates(start, end) ? Infinity :
+  tripDays({ id: '', name: '', destinationId: '', days: 1, stops: [], start, end });
+export default function App() {
+  return <SafeAreaProvider><TravelApp /></SafeAreaProvider>;
+}
+const s = StyleSheet.create({
+  shell: { flex: 1, backgroundColor: '#f6f6ef' }, flex: { flex: 1 }, field: { gap: 5 },
+  top: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 18, minHeight: 64, borderBottomWidth: 1, borderColor: '#e6ebe0' },
+  brandIcon: { borderRadius: 13, width: 39, height: 39, backgroundColor: green, alignItems: 'center', justifyContent: 'center' },
+  brand: { color: green, fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif', fontWeight: '700', fontSize: 24, flex: 1 },
+  cityButton: { flexDirection: 'row', alignItems: 'center', gap: 4, maxWidth: '46%', borderRadius: 22, backgroundColor: '#e7eee2', paddingHorizontal: 10, paddingVertical: 9 },
+  cityText: { color: green, fontWeight: '700', flexShrink: 1 },
+  content: { width: '100%', maxWidth: 760, alignSelf: 'center', padding: 18, paddingBottom: 28, gap: 12 },
+  heroImage: { borderRadius: 24, overflow: 'hidden', backgroundColor: '#225644' },
+  hero: { minHeight: 226, padding: 22, justifyContent: 'flex-end', alignItems: 'flex-start', gap: 8, backgroundColor: 'rgba(6,35,28,0.40)' },
+  heroRegion: { color: '#f3e0a8', fontWeight: '700', fontSize: 14 },
+  heroTitle: { color: '#fffaf0', fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif', fontWeight: '700', fontSize: 44, lineHeight: 51 },
+  heroButton: { backgroundColor: '#f7e8b8', flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 13, paddingVertical: 10, borderRadius: 22 },
+  heading: { fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif', fontSize: 27, color: green, fontWeight: '700', flexShrink: 1 },
+  detailTitle: { fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif', fontSize: 33, color: green, fontWeight: '700', flexShrink: 1 },
+  subheading: { fontSize: 18, color: green, fontWeight: '800', marginTop: 4 },
+  muted: { color: '#526660', fontSize: 14, lineHeight: 20 }, error: { color: '#a33535', fontSize: 14, lineHeight: 20 },
+  note: { color: '#45633d', fontSize: 13, fontWeight: '700', marginTop: 2 },
+  why: { color: '#7a5a1f', fontSize: 13, fontWeight: '600', marginTop: 2 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, alignItems: 'center' },
+  chip: { borderRadius: 24, backgroundColor: '#e7eee2', paddingHorizontal: 12, paddingVertical: 9, minHeight: 39, justifyContent: 'center' },
+  chipOn: { backgroundColor: green }, chipText: { fontSize: 13, fontWeight: '700', color: green },
+  chipTextOn: { fontSize: 13, fontWeight: '700', color: '#fff' },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 11, backgroundColor: '#fff', borderRadius: 16, padding: 12, borderWidth: 1, borderColor: '#e7ebe3' },
+  rowIcon: { width: 43, height: 43, backgroundColor: '#ecf0e6', borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  rowTitle: { color: '#193a32', fontSize: 16, fontWeight: '800' },
+  card: { gap: 10, padding: 14, backgroundColor: '#fff', borderRadius: 17, borderWidth: 1, borderColor: '#e7ebe3' },
+  tripBar: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  action: { paddingVertical: 12, paddingHorizontal: 14, minHeight: 44, alignItems: 'center', justifyContent: 'center', backgroundColor: green, borderRadius: 13 },
+  small: { alignSelf: 'flex-start', paddingHorizontal: 12 }, actionText: { color: '#fff', fontWeight: '700', textAlign: 'center' },
+  secondary: { backgroundColor: '#e7eee2' }, secondaryText: { color: green, fontWeight: '700', textAlign: 'center' },
+  stepper: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  stepButton: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#e7eee2', alignItems: 'center', justifyContent: 'center' },
+  stepValue: { minWidth: 28, textAlign: 'center', color: '#193a32', fontSize: 18, fontWeight: '800' }, dim: { opacity: 0.35 },
+  map: { height: 330, width: '100%', borderRadius: 18 }, attribution: { color: '#5a6965', fontSize: 12, fontWeight: '700', alignSelf: 'flex-end' },
+  nav: { flexDirection: 'row', backgroundColor: '#fff', borderTopWidth: 1, borderColor: '#e7ebe3', paddingVertical: 8 },
+  navItem: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 3 },
+  navIcon: { paddingHorizontal: 12, paddingVertical: 4, borderRadius: 20 }, navActive: { backgroundColor: '#e4eddd' },
+  navLabel: { fontSize: 11, color: '#576b63', fontWeight: '600' }, navLabelOn: { color: green, fontWeight: '800' },
+  modalHeader: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 },
+  label: { color: green, fontWeight: '700' }, input: { minHeight: 46, borderWidth: 1, borderColor: '#cedbd0', backgroundColor: '#fff', color: '#193a32', borderRadius: 12, paddingHorizontal: 12, fontSize: 16 },
+});

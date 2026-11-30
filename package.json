@@ -1,0 +1,28 @@
+{
+  "name": "wayfarer",
+  "version": "1.0.0",
+  "private": true,
+  "main": "expo/AppEntry",
+  "scripts": {
+    "start": "expo start",
+    "android": "expo start --android",
+    "ios": "expo start --ios",
+    "check": "tsc --noEmit",
+    "api": "node --env-file-if-exists=.env server/index.mjs"
+  },
+  "dependencies": {
+    "@expo/vector-icons": "^15.0.2",
+    "@react-native-async-storage/async-storage": "2.2.0",
+    "expo": "~55.0.32",
+    "expo-constants": "~55.0.17",
+    "expo-font": "~55.0.8",
+    "react": "19.2.0",
+    "react-native": "0.83.10",
+    "react-native-maps": "1.27.2",
+    "react-native-safe-area-context": "~5.6.2"
+  },
+  "devDependencies": {
+    "@types/react": "~19.2.0",
+    "typescript": "~5.9.2"
+  }
+}
