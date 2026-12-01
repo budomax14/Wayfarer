@@ -24,7 +24,11 @@ The server performs live lookups for categories, place details, addresses, and n
 
 ## Trips
 
-Travelers can keep several trips, including more than one to the same city. A trip can have dates; its days then follow the dates and show them, such as "Day 2 · Tue, Dec 15". Without dates, travelers add and remove days themselves. Stops can be reordered within a day and moved to the day before or after. Shortening a trip's dates moves stops from removed days to the last day instead of deleting them. Trips are stored on the device under `wayfarer-trips-v2`. Itineraries saved by version 1 are converted on first launch, and the version 1 data stays in place as a backup.
+Travelers can keep several trips, including more than one to the same city. A trip can have dates; its days then follow the dates and show them, such as "Day 2 · Tue, Dec 15". Without dates, travelers add and remove days themselves. Stops can be reordered within a day and moved to the day before or after. Shortening a trip's dates moves stops from removed days to the last day instead of deleting them. **Suggest a plan** fills a trip's open spots. The traveler picks interests and stops per day, reviews the suggestions by day, and confirms before anything is added. Existing stops are never moved or removed. Suggestions favor well-rated places with many reviews and group nearby places on the same day. On dated trips with live hours, a place regularly closed on a day is scheduled on another day. Without a connected service, suggestions come from the sample guide.
+
+**Open now** in Explore and Map shows only places Google reports as open at the moment. Sample places have no hours, so the filter turns on with live search.
+
+Trips are stored on the device under `wayfarer-trips-v2`. Itineraries saved by version 1 are converted on first launch, and the version 1 data stays in place as a backup.
 
 ## Lodging and rides
 

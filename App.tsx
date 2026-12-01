@@ -9,7 +9,7 @@ import { Ionicons } from '@expo/vector-icons';
 import MapView, { Marker, PROVIDER_GOOGLE } from 'react-native-maps';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
 import {
-  addDay, addDays, addStop, apiUrl, categories, Category, checkTripDates, closing, dayLabel, Destination, destinations,
+  addDay, addDays, addStop, apiUrl, applySuggestions, suggestPlan, Suggestion, categories, Category, checkTripDates, closing, dayLabel, Destination, destinations,
   distance, examples, lodgingUrl, mapPlace, mapSearch, migrateV1, moveStopToDay, newId, Place, reason, recommended,
   removeDay, removeStop, reorderStop, request, todayString, Transport, transportModes, Trip, tripDates, tripDays, withDates,
 } from './src/travel';
@@ -18,6 +18,7 @@ import { DateField } from './src/DatePicker';
 type Tab = 'Explore' | 'Map' | 'Itinerary' | 'Transport' | 'Stays';
 type Icon = keyof typeof Ionicons.glyphMap;
 type Editor = { id?: string; name: string; start: string; end: string; error: string };
+type Planner = { interests: Category[]; perDay: number; loading: boolean; error: string; suggestions?: Suggestion[] };
 const STORAGE_KEY = 'wayfarer-trips-v2';
 const LEGACY_KEY = 'wayfarer-itineraries-v1';
 const tabs: [Tab, Icon][] = [
@@ -45,6 +46,15 @@ function Chips<T extends string>({ values, selected, onSelect }: { values: T[]; 
       onPress={() => onSelect(value)} style={[s.chip, value === selected && s.chipOn]}>
       <Text style={value === selected ? s.chipTextOn : s.chipText}>{value}</Text>
     </Pressable>)}</View>;
+}
+function MultiChips<T extends string>({ values, selected, onChange }: { values: T[]; selected: T[]; onChange: (value: T[]) => void }) {
+  return <View style={s.chips}>{values.map(value => {
+    const on = selected.includes(value);
+    return <Pressable key={value} accessibilityRole="checkbox" accessibilityState={{ checked: on }}
+      onPress={() => onChange(on ? selected.filter(v => v !== value) : [...selected, value])} style={[s.chip, on && s.chipOn]}>
+      <Text style={on ? s.chipTextOn : s.chipText}>{on ? '✓ ' : ''}{value}</Text>
+    </Pressable>;
+  })}</View>;
 }
 function Field({ value, change, placeholder, label, maxLength }: {
   value: string; change: (value: string) => void; placeholder: string; label?: string; maxLength?: number;
@@ -114,6 +124,8 @@ function TravelApp() {
   const [trips, setTrips] = useState<Trip[]>([]);
   const [activeTripId, setActiveTripId] = useState<string>();
   const [editor, setEditor] = useState<Editor>();
+  const [planner, setPlanner] = useState<Planner>();
+  const [openNow, setOpenNow] = useState(false);
   const [hydrated, setHydrated] = useState(false);
   const [cache, setCache] = useState<Record<string, Place>>({});
   const [missing, setMissing] = useState<string[]>([]);
@@ -127,7 +139,9 @@ function TravelApp() {
   const trip = cityTrips.find(t => t.id === activeTripId) ?? cityTrips[0];
   const days = trip ? tripDays(trip) : 1;
   const day = Math.min(Math.max(1, Number(planDay) || 1), days);
-  const places = livePlaces ?? examples(city.id, category);
+  const allPlaces = livePlaces ?? examples(city.id, category);
+  // Sample places have no hours, so Open Now only applies to live results.
+  const places = openNow && livePlaces ? allPlaces.filter(place => place.open === true) : allPlaces;
   const picks = recommended(places);
   const more = places.filter(place => !picks.includes(place));
   const cityLabel = [city.title, city.region || (city.address !== city.title ? city.address : '')].filter(Boolean).join(', ');
@@ -340,6 +354,30 @@ function TravelApp() {
       { text: 'Cancel', style: 'cancel' }, { text: 'Remove', style: 'destructive', onPress: run },
     ]);
   }
+  async function makeSuggestions() {
+    if (!planner || !trip) return;
+    if (!planner.interests.length) { setPlanner({ ...planner, error: 'Choose at least one interest.' }); return; }
+    setPlanner({ ...planner, loading: true, error: '', suggestions: undefined });
+    let candidates: Place[] = [];
+    let error = '';
+    if (apiUrl) {
+      const results = await Promise.allSettled(planner.interests.map(group =>
+        request<Place[]>('/explore', { point: city.point, category: group })));
+      results.forEach(result => { if (result.status === 'fulfilled') candidates.push(...result.value); });
+      const failure = results.find(result => result.status === 'rejected') as PromiseRejectedResult | undefined;
+      if (!candidates.length && failure) error = failure.reason?.message || 'Suggestions are unavailable right now.';
+      setCache(old => ({ ...old, ...Object.fromEntries(candidates.map(p => [p.id, p])) }));
+    } else candidates = planner.interests.flatMap(group => examples(city.id, group));
+    const suggestions = error ? [] : suggestPlan(trip, candidates, planner.perDay);
+    if (!error && !suggestions.length) error = 'No new places fit. Try more interests or more stops per day.';
+    setPlanner(old => old && { ...old, loading: false, error, suggestions: suggestions.length ? suggestions : undefined });
+  }
+  function acceptSuggestions() {
+    if (!trip || !planner?.suggestions) return;
+    const chosen = planner.suggestions;
+    updateTrip(trip.id, t => applySuggestions(t, chosen));
+    setPlanDay(String(chosen[0].day)); setPlanner(undefined);
+  }
   function searchLodging(provider: 'Hotels' | 'Airbnb') {
     if (!from || !to || from < todayString() || to <= from || guests < 1 || guests > 16) {
       setLodgingError('Choose a check-in date from today on and a later check-out date.'); return;
@@ -353,7 +391,15 @@ function TravelApp() {
     (Platform.OS === 'android' && (expoGo || Constants.expoConfig?.extra?.androidMapEnabled));
   const visibleItems = trip ? trip.stops.filter(item => item.day === day) : [];
   const demoStay: Place = { id: 'sample-stay', title: 'Sample stay near Toronto Union Station', point: { latitude: 43.644, longitude: -79.391 }, example: true };
-  const filters = <Chips values={categories} selected={category} onSelect={switchCategory} />;
+  const filters = <>
+    <Chips values={categories} selected={category} onSelect={switchCategory} />
+    <Pressable accessibilityRole="switch" accessibilityState={{ checked: openNow, disabled: !livePlaces }} disabled={!livePlaces}
+      onPress={() => setOpenNow(on => !on)} style={[s.toggle, !livePlaces && s.dim]}>
+      <Ionicons name={openNow && livePlaces ? 'checkbox' : 'square-outline'} size={20} color={green} />
+      <Text style={s.chipText}>Open now</Text>
+      {!livePlaces && <Text style={s.muted}>· needs live hours</Text>}
+    </Pressable>
+  </>;
   const dayPicker = <>
     <Chips values={Array.from({ length: days }, (_, i) => String(i + 1))} selected={String(day)} onSelect={setPlanDay} />
     {!!trip?.start && <Text style={s.note}>{dayLabel(trip, day)}</Text>}
@@ -393,7 +439,8 @@ function TravelApp() {
         {!!picks.length && <Text style={s.subheading}>Suggested places</Text>}
         {picks.map(place => <PlaceRow key={place.id} place={place} icon={categoryIcons[category]} note={summary(place)}
           detail={reason(place)} onPress={() => setSelected(place)} />)}
-        {!loading && !places.length && <Text style={s.muted}>No places found for this category.</Text>}
+        {!loading && !places.length && <Text style={s.muted}>{openNow && allPlaces.length ?
+          'Nothing in this category is open right now. Turn off Open now to see everything.' : 'No places found for this category.'}</Text>}
         {!!more.length && <>
           <Text style={s.subheading}>More places</Text>
           {more.map(place => <PlaceRow key={place.id} place={place} icon={categoryIcons[category]} note={summary(place)}
@@ -462,7 +509,10 @@ function TravelApp() {
               </View>
             </View>;
           })}
-          <Action small secondary label="New trip" onPress={() => setEditor({ name: '', start: '', end: '', error: '' })} />
+          <View style={s.chips}>
+            <Action small label="Suggest a plan" onPress={() => setPlanner({ interests: [category], perDay: 3, loading: false, error: '' })} />
+            <Action small secondary label="New trip" onPress={() => setEditor({ name: '', start: '', end: '', error: '' })} />
+          </View>
         </>}
         {hydrated && trips.length > (trip ? 1 : 0) && <>
           <Text style={s.subheading}>Your trips</Text>
@@ -574,6 +624,38 @@ function TravelApp() {
         </ScrollView>}
       </SafeAreaView>
     </Modal>
+    <Modal visible={Boolean(planner)} animationType="slide" onRequestClose={() => setPlanner(undefined)}>
+      <SafeAreaView style={s.shell}>
+        {planner && trip && <ScrollView contentContainerStyle={s.content}>
+          <View style={s.modalHeader}><Text style={s.heading}>Suggest a plan</Text>
+            <Action small label="Close" onPress={() => setPlanner(undefined)} /></View>
+          {!planner.suggestions ? <>
+            <Text style={s.muted}>Wayfarer fills the open spots in {tripName(trip)} with well-rated places, grouping nearby ones on the same day.
+              Your current stops stay where they are.</Text>
+            <Text style={s.subheading}>Interests</Text>
+            <MultiChips values={categories} selected={planner.interests} onChange={interests => setPlanner({ ...planner, interests, error: '' })} />
+            <Stepper label="Stops per day" value={planner.perDay} min={1} max={6} onChange={perDay => setPlanner({ ...planner, perDay })} />
+            {!apiUrl && <Text style={s.muted}>Using the sample guide. Connect live search for full suggestions with ratings and hours.</Text>}
+            {!!trip.start && !!apiUrl && <Text style={s.muted}>Places regularly closed on a day are scheduled on another day.</Text>}
+            {!!planner.error && <Text style={s.error}>{planner.error}</Text>}
+            {planner.loading ? <ActivityIndicator color={green} /> : <Action label="Make suggestions" onPress={() => void makeSuggestions()} />}
+          </> : <>
+            <Text style={s.muted}>Review the suggestions. Nothing is added until you confirm.</Text>
+            {Array.from(new Set(planner.suggestions.map(item => item.day))).map(d => <View key={d} style={s.card}>
+              <Text style={s.subheading}>{dayLabel(trip, d)}</Text>
+              {planner.suggestions!.filter(item => item.day === d).map(({ place }) =>
+                <View key={place.id}><Text style={s.rowTitle}>{place.title}</Text>
+                  <Text style={s.note}>{summary(place)}</Text>
+                  {!!reason(place) && <Text style={s.why}>{reason(place)}</Text>}
+                </View>)}
+            </View>)}
+            <Action label={'Add ' + planner.suggestions.length + (planner.suggestions.length === 1 ? ' stop' : ' stops')} onPress={acceptSuggestions} />
+            <Action secondary label="Change options" onPress={() => setPlanner({ ...planner, suggestions: undefined })} />
+            {!!apiUrl && <Text style={s.attribution}>Google Maps</Text>}
+          </>}
+        </ScrollView>}
+      </SafeAreaView>
+    </Modal>
     <Modal visible={Boolean(editor)} animationType="slide" onRequestClose={() => setEditor(undefined)}>
       <SafeAreaView style={s.shell}>
         {editor && <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.content}>
@@ -629,6 +711,7 @@ const s = StyleSheet.create({
   rowIcon: { width: 43, height: 43, backgroundColor: '#ecf0e6', borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
   rowTitle: { color: '#193a32', fontSize: 16, fontWeight: '800' },
   card: { gap: 10, padding: 14, backgroundColor: '#fff', borderRadius: 17, borderWidth: 1, borderColor: '#e7ebe3' },
+  toggle: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', minHeight: 40 },
   tripBar: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   action: { paddingVertical: 12, paddingHorizontal: 14, minHeight: 44, alignItems: 'center', justifyContent: 'center', backgroundColor: green, borderRadius: 13 },
   small: { alignSelf: 'flex-start', paddingHorizontal: 12 }, actionText: { color: '#fff', fontWeight: '700', textAlign: 'center' },

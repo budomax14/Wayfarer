@@ -261,3 +261,61 @@ export function migrateV1(stored: any): { trips: Trip[]; destinationId?: string 
   }
   return { trips, destinationId: typeof stored.destinationId === 'string' ? stored.destinationId : undefined };
 }
+
+// ---- Suggested plans ----
+export type Suggestion = { place: Place; day: number };
+const score = (p: Place) => (p.rating ?? 0) * (p.reviews ?? 0) / ((p.reviews ?? 0) + 30);
+/**
+ * True when a place's regular hours say it is closed on the given calendar date.
+ * Uses Google's weekday descriptions (Monday first), e.g. "Tuesday: Closed". Unknown hours count as open.
+ */
+export function closedOn(place: Place, date: string) {
+  const line = place.hours?.[(new Date(date + 'T00:00:00Z').getUTCDay() + 6) % 7];
+  return typeof line === 'string' && /:\s*closed\s*$/i.test(line);
+}
+/**
+ * Suggests stops for the open spots in a trip. Existing stops are never moved or removed.
+ * Picks the best-rated places, orders them so each one is near the last, then fills days in order,
+ * skipping days on which a place is regularly closed (dated trips with known hours only).
+ */
+export function suggestPlan(trip: Trip, candidates: Place[], perDay: number): Suggestion[] {
+  const days = tripDays(trip);
+  const free = Array.from({ length: days + 1 }, (_, day) => day === 0 ? 0 :
+    Math.max(0, perDay - trip.stops.filter(stop => stop.day === day).length));
+  const slots = free.reduce((sum, count) => sum + count, 0);
+  const taken = new Set(trip.stops.map(stop => stop.id));
+  const unique = new Map<string, Place>();
+  for (const place of candidates) {
+    const point = place.point as Point | undefined;
+    if (taken.has(place.id) || unique.has(place.id) || !point || !Number.isFinite(point.latitude)) continue;
+    if (place.status && place.status !== 'OPERATIONAL') continue;
+    unique.set(place.id, place);
+  }
+  // Keep a few extra places in reserve in case some are closed on the days left.
+  const pool = [...unique.values()].sort((a, b) => score(b) - score(a)).slice(0, Math.ceil(slots * 1.5));
+  if (!pool.length || !slots) return [];
+  const route = [pool.shift()!];
+  while (pool.length) {
+    const last = route[route.length - 1].point;
+    let nearest = 0;
+    pool.forEach((place, i) => { if (distance(last, place.point) < distance(last, pool[nearest].point)) nearest = i; });
+    route.push(pool.splice(nearest, 1)[0]);
+  }
+  const dateOf = (day: number) => trip.start ? addDays(trip.start, day - 1) : undefined;
+  const result: Suggestion[] = [];
+  let pointer = free.findIndex(count => count > 0);
+  for (const place of route) {
+    if (pointer < 0) break;
+    const order = [...Array(days - pointer + 1).keys()].map(i => pointer + i).concat([...Array(pointer - 1).keys()].map(i => i + 1));
+    const day = order.find(d => free[d] > 0 && !(dateOf(d) && closedOn(place, dateOf(d)!)));
+    if (day === undefined) continue;
+    free[day]--;
+    result.push({ place, day });
+    while (pointer > 0 && pointer <= days && free[pointer] === 0) pointer++;
+    if (pointer > days) pointer = free.findIndex(count => count > 0);
+  }
+  return result.sort((a, b) => a.day - b.day);
+}
+export function applySuggestions(trip: Trip, suggestions: Suggestion[]): Trip {
+  return suggestions.reduce((next, { place, day }) => addStop(next, place, day), trip);
+}
