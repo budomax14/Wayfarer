@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator, Alert, ImageBackground, Linking, Modal, Platform, Pressable,
   ScrollView, StatusBar, StyleSheet, Text, TextInput, View,
@@ -21,6 +21,7 @@ type Editor = { id?: string; name: string; start: string; end: string; error: st
 type Planner = { interests: Category[]; perDay: number; loading: boolean; error: string; suggestions?: Suggestion[] };
 const STORAGE_KEY = 'wayfarer-trips-v2';
 const LEGACY_KEY = 'wayfarer-itineraries-v1';
+const BACKUP_KEY = 'wayfarer-trips-v2-unreadable';
 const tabs: [Tab, Icon][] = [
   ['Explore', 'compass-outline'], ['Map', 'map-outline'], ['Itinerary', 'calendar-outline'],
   ['Transport', 'train-outline'], ['Stays', 'bed-outline'],
@@ -135,6 +136,10 @@ function TravelApp() {
   const [guests, setGuests] = useState(2);
   const [storageError, setStorageError] = useState('');
   const [lodgingError, setLodgingError] = useState('');
+  // False when saved trips could not be read, so an empty list never overwrites them.
+  const persist = useRef(true);
+  // A live destination from the last session that is still being reloaded; saved in place of the current city until then.
+  const restoring = useRef<string | undefined>(undefined);
   const cityTrips = trips.filter(t => t.destinationId === city.id);
   const trip = cityTrips.find(t => t.id === activeTripId) ?? cityTrips[0];
   const days = trip ? tripDays(trip) : 1;
@@ -157,7 +162,12 @@ function TravelApp() {
       try {
         const raw = await AsyncStorage.getItem(STORAGE_KEY);
         if (raw) {
-          const stored = JSON.parse(raw);
+          let stored: any;
+          try { stored = JSON.parse(raw); } catch {
+            // Keep the unreadable data under another key before new saves replace it.
+            await AsyncStorage.setItem(BACKUP_KEY, raw);
+            throw new Error('unreadable');
+          }
           if (!active) return;
           setTrips(Array.isArray(stored.trips) ? stored.trips.filter(validTrip) : []);
           setActiveTripId(typeof stored.activeTripId === 'string' ? stored.activeTripId : undefined);
@@ -171,17 +181,28 @@ function TravelApp() {
             destinationId = migrated.destinationId;
           }
         }
-      } catch {
-        if (active) setStorageError('Saved trips could not be loaded.');
+      } catch (error) {
+        if (!active) return;
+        if ((error as Error)?.message === 'unreadable') setStorageError('Saved trips could not be read. A copy was kept on this device.');
+        else {
+          persist.current = false;
+          setStorageError('Saved trips could not be loaded. Changes won’t be saved until you restart the app.');
+        }
       }
       if (!active) return;
-      setHydrated(true);
       const featured = destinations.find(d => d.id === destinationId);
       if (featured) setCity(featured);
-      else if (destinationId && apiUrl) {
+      else if (destinationId && apiUrl) restoring.current = destinationId;
+      setHydrated(true);
+      if (restoring.current) {
+        const id = restoring.current;
         try {
-          const place = await request<Place>('/place/' + encodeURIComponent(destinationId));
-          if (active) setCity(old => old.id === destinations[0].id ? place : old);
+          const place = await request<Place>('/place/' + encodeURIComponent(id));
+          // Skip if the traveler already picked another destination.
+          if (active && restoring.current === id) {
+            restoring.current = undefined;
+            setLivePlaces(undefined); setExploreError(''); setCity(place);
+          }
         } catch {
           if (active) setStorageError('Your previous destination could not be reopened.');
         }
@@ -190,8 +211,8 @@ function TravelApp() {
     return () => { active = false; };
   }, []);
   useEffect(() => {
-    if (hydrated) {
-      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify({ trips, activeTripId, destinationId: city.id }))
+    if (hydrated && persist.current) {
+      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify({ trips, activeTripId, destinationId: restoring.current ?? city.id }))
         .catch(() => setStorageError('Trip changes could not be saved on this device.'));
     }
   }, [hydrated, trips, activeTripId, city.id]);
@@ -282,6 +303,7 @@ function TravelApp() {
     setNearby(undefined); setTransportError(''); setFinding(false);
   }
   function chooseDestination(place: Destination, nextTab: Tab = 'Explore') {
+    restoring.current = undefined;
     if (place.id !== city.id) {
       setLivePlaces(undefined); setExploreError(''); setStay(undefined); resetTransport();
       setCity(place); setPlanDay('1');
