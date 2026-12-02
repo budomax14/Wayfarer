@@ -1,10 +1,14 @@
 export type Point = { latitude: number; longitude: number };
 export type Category = 'Attractions' | 'Museums' | 'Food' | 'Outdoors';
 export type Transport = 'Bus' | 'Train' | 'Car rental';
+/** A Google photo reference. `authors` must be shown wherever the photo is shown. */
+export type Photo = { name: string; width?: number; height?: number; authors: { name: string; uri?: string }[] };
 export type Place = {
   id: string; title: string; address?: string; point: Point; rating?: number;
   reviews?: number; open?: boolean; close?: string; offset?: number; hours?: string[];
   map?: string; website?: string; status?: string; example?: boolean;
+  /** Live places only. Kept in memory for the session; never saved to the device. */
+  photos?: Photo[];
 };
 export type Destination = Place & { region?: string };
 export type Saved = { id: string; day: number; example?: Place };
@@ -99,10 +103,29 @@ export function closing(place: Place) {
   return local.toISOString().slice(0, 10) === today.toISOString().slice(0, 10) ? 'Open · Closes ' + time :
     'Open · Closes ' + local.toLocaleDateString(undefined, { weekday: 'short', timeZone: 'UTC' }) + ' ' + time;
 }
+const placeScore = (p: Place) => (p.rating ?? 0) * (p.reviews ?? 0) / ((p.reviews ?? 0) + 30) +
+  (p.open ? 0.25 : 0);
 export function recommended(places: Place[]) {
-  const score = (p: Place) => (p.rating ?? 0) * (p.reviews ?? 0) / ((p.reviews ?? 0) + 30) +
-    (p.open ? 0.25 : 0);
-  return places.filter(p => !p.status || p.status === 'OPERATIONAL').sort((a, b) => score(b) - score(a)).slice(0, 3);
+  return places.filter(p => !p.status || p.status === 'OPERATIONAL').sort((a, b) => placeScore(b) - placeScore(a)).slice(0, 3);
+}
+export type Sort = 'Recommended' | 'Highest rated' | 'Most reviewed';
+export const sorts: Sort[] = ['Recommended', 'Highest rated', 'Most reviewed'];
+/** Returns a sorted copy. Places without a rating go last when sorting by rating. */
+export function sortPlaces(places: Place[], sort: Sort) {
+  const list = [...places];
+  if (sort === 'Highest rated') {
+    return list.sort((a, b) => (b.rating ?? -1) - (a.rating ?? -1) || (b.reviews ?? 0) - (a.reviews ?? 0));
+  }
+  if (sort === 'Most reviewed') return list.sort((a, b) => (b.reviews ?? 0) - (a.reviews ?? 0));
+  return list.sort((a, b) => placeScore(b) - placeScore(a));
+}
+/** Where the next "Show more" request continues: an area of the search grid and Google's page token. */
+export type PageCursor = { tile: number; pageToken?: string };
+export type ExplorePage = { places: Place[]; next: PageCursor | null; area: number; areas: number };
+/** Adds places not already in the list, keeping the original order. */
+export function mergePlaces(current: Place[], added: Place[]) {
+  const seen = new Set(current.map(p => p.id));
+  return [...current, ...added.filter(p => !seen.has(p.id) && seen.add(p.id))];
 }
 /** A short, factual line explaining why a live place was recommended. Empty for sample places. */
 export function reason(p: Place) {

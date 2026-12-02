@@ -1,28 +1,31 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Alert, ImageBackground, Linking, Modal, Platform, Pressable,
+  ActivityIndicator, Alert, Linking, Modal, Platform, Pressable,
   ScrollView, StatusBar, StyleSheet, Text, TextInput, View,
 } from 'react-native';
-import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import MapView, { Marker, PROVIDER_GOOGLE } from 'react-native-maps';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
 import {
   addDay, addDays, addStop, apiUrl, applySuggestions, suggestPlan, Suggestion, categories, Category, checkTripDates, closing, dayLabel, Destination, destinations,
-  distance, examples, lodgingUrl, mapPlace, mapSearch, migrateV1, moveStopToDay, newId, Place, reason, recommended,
+  distance, examples, ExplorePage, lodgingUrl, mergePlaces, PageCursor, Sort, sortPlaces, sorts, mapPlace, mapSearch, migrateV1, moveStopToDay, newId, Place, reason, recommended,
   removeDay, removeStop, reorderStop, request, todayString, Transport, transportModes, Trip, tripDates, tripDays, withDates,
 } from './src/travel';
 import { DateField } from './src/DatePicker';
+import { CoverImage, Gallery, HeroCover, LazyScrollView, PhotoCredit, PhotoViewer, useCover } from './src/photos';
+import { Dining } from './src/Dining';
 
-type Tab = 'Explore' | 'Map' | 'Itinerary' | 'Transport' | 'Stays';
+type Tab = 'Explore' | 'Dining' | 'Map' | 'Itinerary' | 'Transport' | 'Stays';
 type Icon = keyof typeof Ionicons.glyphMap;
 type Editor = { id?: string; name: string; start: string; end: string; error: string };
 type Planner = { interests: Category[]; perDay: number; loading: boolean; error: string; suggestions?: Suggestion[] };
 const STORAGE_KEY = 'wayfarer-trips-v2';
 const LEGACY_KEY = 'wayfarer-itineraries-v1';
+const BACKUP_KEY = 'wayfarer-trips-v2-unreadable';
 const tabs: [Tab, Icon][] = [
-  ['Explore', 'compass-outline'], ['Map', 'map-outline'], ['Itinerary', 'calendar-outline'],
+  ['Explore', 'compass-outline'], ['Dining', 'restaurant-outline'], ['Map', 'map-outline'], ['Itinerary', 'calendar-outline'],
   ['Transport', 'train-outline'], ['Stays', 'bed-outline'],
 ];
 const categoryIcons: Record<Category, Icon> = {
@@ -32,6 +35,16 @@ const green = '#123b34';
 function open(url: string) {
   if (!/^https:\/\//i.test(url)) return;
   void Linking.openURL(url).catch(() => Alert.alert('Could not open link', 'Try again in a moment.'));
+}
+/**
+ * Full-screen modal content padded by the device's safe area. SafeAreaView can report zero insets inside
+ * a Modal on iOS, so this uses the insets measured by the root SafeAreaProvider instead.
+ */
+function ModalScreen({ children }: { children: React.ReactNode }) {
+  const insets = useSafeAreaInsets();
+  return <View style={[s.shell, { paddingTop: insets.top, paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right }]}>
+    {children}
+  </View>;
 }
 function Action({ label, onPress, small = false, secondary = false }: {
   label: string; onPress: () => void; small?: boolean; secondary?: boolean;
@@ -81,22 +94,46 @@ function Stepper({ label, value, min, max, onChange }: {
     </View>
   </View>;
 }
-function PlaceRow({ place, icon = 'location-outline', note, detail, onPress }: {
-  place: Place; icon?: Icon; note?: string; detail?: string; onPress: () => void;
+/** A tappable place with its cover photo. `photo={false}` shows an icon instead (used for transit stops). */
+function PlaceRow({ place, icon = 'location-outline', note, detail, onPress, photo = true }: {
+  place: Place; icon?: Icon; note?: string; detail?: string; onPress: () => void; photo?: boolean;
 }) {
+  const cover = useCover(place, photo);
   return <Pressable accessibilityRole="button" style={s.row} onPress={onPress}>
-    <View style={s.rowIcon}><Ionicons name={icon} color={green} size={20} /></View>
+    {photo ? <View ref={cover.ref} collapsable={false} onLayout={cover.onLayout} style={s.thumb}>
+      <CoverImage {...cover} icon={icon} label={'Photo of ' + place.title} />
+    </View> : <View style={s.rowIcon}><Ionicons name={icon} color={green} size={20} /></View>}
     <View style={s.flex}>
       <Text style={s.rowTitle}>{place.title}</Text>
       {!!place.address && <Text style={s.muted} numberOfLines={2}>{place.address}</Text>}
       {!!note && <Text style={s.note}>{note}</Text>}
       {!!detail && <Text style={s.why}>{detail}</Text>}
+      <PhotoCredit photo={cover.photo} />
+    </View>
+    <Ionicons name="chevron-forward" size={17} color="#61736c" />
+  </Pressable>;
+}
+/** A saved trip in "Your trips", with its destination's cover photo. */
+function TripRow({ title, place, details, stops, onPress }: {
+  title: string; place?: Place; details: string; stops: number; onPress: () => void;
+}) {
+  const cover = useCover(place);
+  return <Pressable accessibilityRole="button" style={s.row} onPress={onPress}>
+    <View ref={cover.ref} collapsable={false} onLayout={cover.onLayout} style={s.thumb}>
+      <CoverImage {...cover} icon="airplane-outline" label={place ? 'Photo of ' + place.title : undefined} />
+    </View>
+    <View style={s.flex}>
+      <Text style={s.rowTitle}>{title}</Text>
+      <Text style={s.muted}>{details}</Text>
+      <Text style={s.note}>{stops} {stops === 1 ? 'stop' : 'stops'}</Text>
+      <PhotoCredit photo={cover.photo} />
     </View>
     <Ionicons name="chevron-forward" size={17} color="#61736c" />
   </Pressable>;
 }
 const summary = (p: Place) => [
-  p.rating !== undefined ? '★ ' + p.rating.toFixed(1) + (p.reviews ? ' (' + p.reviews.toLocaleString() + ')' : '') : '',
+  p.rating !== undefined ? '★ ' + p.rating.toFixed(1) + (p.reviews ? ' (' + p.reviews.toLocaleString() + (p.reviews === 1 ? ' review)' : ' reviews)') : '') :
+    p.example ? '' : 'No ratings yet',
   p.example ? 'Sample place' : closing(p),
 ].filter(Boolean).join('  ·  ');
 const validTrip = (t: any): t is Trip => Boolean(t && typeof t.id === 'string' && typeof t.destinationId === 'string' &&
@@ -105,12 +142,24 @@ const validTrip = (t: any): t is Trip => Boolean(t && typeof t.id === 'string' &
 function TravelApp() {
   const [city, setCity] = useState<Destination>(destinations[0]);
   const [tab, setTab] = useState<Tab>('Explore');
+  // Dining stays mounted after its first visit so its results and location survive tab switches.
+  const [diningOpened, setDiningOpened] = useState(false);
+  useEffect(() => { if (tab === 'Dining') setDiningOpened(true); }, [tab]);
   const [category, setCategory] = useState<Category>('Attractions');
   const [livePlaces, setLivePlaces] = useState<Place[]>();
   const [loading, setLoading] = useState(false);
   const [exploreError, setExploreError] = useState('');
+  const [nextPage, setNextPage] = useState<PageCursor | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreError, setMoreError] = useState('');
+  const [sort, setSort] = useState<Sort>('Recommended');
+  // Changes whenever the destination or category changes, so a late "Show more" answer is ignored.
+  const exploreRun = useRef(0);
   const [refresh, setRefresh] = useState(0);
   const [selected, setSelected] = useState<Place>();
+  // Index of the photo open full screen on the place details page.
+  const [viewer, setViewer] = useState<number>();
+  useEffect(() => setViewer(undefined), [selected?.id]);
   const [picker, setPicker] = useState<'destination' | 'address'>();
   const [query, setQuery] = useState('');
   const [options, setOptions] = useState<Place[]>();
@@ -135,15 +184,21 @@ function TravelApp() {
   const [guests, setGuests] = useState(2);
   const [storageError, setStorageError] = useState('');
   const [lodgingError, setLodgingError] = useState('');
+  // False when saved trips could not be read, so an empty list never overwrites them.
+  const persist = useRef(true);
+  // A live destination from the last session that is still being reloaded; saved in place of the current city until then.
+  const restoring = useRef<string | undefined>(undefined);
   const cityTrips = trips.filter(t => t.destinationId === city.id);
   const trip = cityTrips.find(t => t.id === activeTripId) ?? cityTrips[0];
   const days = trip ? tripDays(trip) : 1;
   const day = Math.min(Math.max(1, Number(planDay) || 1), days);
-  const allPlaces = livePlaces ?? examples(city.id, category);
+  // With a Places service, wait for live results instead of flashing the sample guide (and fetching its photos).
+  // The sample guide still shows if the live search fails.
+  const allPlaces = livePlaces ?? (apiUrl && !exploreError ? [] : examples(city.id, category));
   // Sample places have no hours, so Open Now only applies to live results.
   const places = openNow && livePlaces ? allPlaces.filter(place => place.open === true) : allPlaces;
-  const picks = recommended(places);
-  const more = places.filter(place => !picks.includes(place));
+  const picks = sort === 'Recommended' ? recommended(places) : [];
+  const more = sortPlaces(places, sort).filter(place => !picks.includes(place));
   const cityLabel = [city.title, city.region || (city.address !== city.title ? city.address : '')].filter(Boolean).join(', ');
   const destinationOf = (t: Trip): Destination | undefined => t.example ?? (t.destinationId === city.id ? city : cache[t.destinationId]);
   const tripName = (t: Trip) => t.name.trim() || 'Trip to ' + (destinationOf(t)?.title ?? 'your destination');
@@ -157,7 +212,12 @@ function TravelApp() {
       try {
         const raw = await AsyncStorage.getItem(STORAGE_KEY);
         if (raw) {
-          const stored = JSON.parse(raw);
+          let stored: any;
+          try { stored = JSON.parse(raw); } catch {
+            // Keep the unreadable data under another key before new saves replace it.
+            await AsyncStorage.setItem(BACKUP_KEY, raw);
+            throw new Error('unreadable');
+          }
           if (!active) return;
           setTrips(Array.isArray(stored.trips) ? stored.trips.filter(validTrip) : []);
           setActiveTripId(typeof stored.activeTripId === 'string' ? stored.activeTripId : undefined);
@@ -171,17 +231,28 @@ function TravelApp() {
             destinationId = migrated.destinationId;
           }
         }
-      } catch {
-        if (active) setStorageError('Saved trips could not be loaded.');
+      } catch (error) {
+        if (!active) return;
+        if ((error as Error)?.message === 'unreadable') setStorageError('Saved trips could not be read. A copy was kept on this device.');
+        else {
+          persist.current = false;
+          setStorageError('Saved trips could not be loaded. Changes won’t be saved until you restart the app.');
+        }
       }
       if (!active) return;
-      setHydrated(true);
       const featured = destinations.find(d => d.id === destinationId);
       if (featured) setCity(featured);
-      else if (destinationId && apiUrl) {
+      else if (destinationId && apiUrl) restoring.current = destinationId;
+      setHydrated(true);
+      if (restoring.current) {
+        const id = restoring.current;
         try {
-          const place = await request<Place>('/place/' + encodeURIComponent(destinationId));
-          if (active) setCity(old => old.id === destinations[0].id ? place : old);
+          const place = await request<Place>('/place/' + encodeURIComponent(id));
+          // Skip if the traveler already picked another destination.
+          if (active && restoring.current === id) {
+            restoring.current = undefined;
+            setLivePlaces(undefined); setExploreError(''); setCity(place);
+          }
         } catch {
           if (active) setStorageError('Your previous destination could not be reopened.');
         }
@@ -190,8 +261,8 @@ function TravelApp() {
     return () => { active = false; };
   }, []);
   useEffect(() => {
-    if (hydrated) {
-      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify({ trips, activeTripId, destinationId: city.id }))
+    if (hydrated && persist.current) {
+      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify({ trips, activeTripId, destinationId: restoring.current ?? city.id }))
         .catch(() => setStorageError('Trip changes could not be saved on this device.'));
     }
   }, [hydrated, trips, activeTripId, city.id]);
@@ -199,13 +270,15 @@ function TravelApp() {
   useEffect(() => {
     if (!apiUrl) return;
     const controller = new AbortController();
+    const run = ++exploreRun.current;
     setLoading(true);
-    setExploreError('');
-    request<Place[]>('/explore', { point: city.point, category }, controller.signal)
+    setExploreError(''); setMoreError(''); setNextPage(null); setLoadingMore(false);
+    request<ExplorePage>('/explore/page', { point: city.point, category }, controller.signal)
       .then(result => {
-        if (controller.signal.aborted) return;
-        setLivePlaces(result);
-        setCache(old => ({ ...old, ...Object.fromEntries(result.map(p => [p.id, p])) }));
+        if (controller.signal.aborted || run !== exploreRun.current) return;
+        setLivePlaces(result.places);
+        setNextPage(result.next);
+        setCache(old => ({ ...old, ...Object.fromEntries(result.places.map(p => [p.id, p])) }));
       }).catch(error => {
         if (!controller.signal.aborted) setExploreError(error.message);
       }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
@@ -282,6 +355,7 @@ function TravelApp() {
     setNearby(undefined); setTransportError(''); setFinding(false);
   }
   function chooseDestination(place: Destination, nextTab: Tab = 'Explore') {
+    restoring.current = undefined;
     if (place.id !== city.id) {
       setLivePlaces(undefined); setExploreError(''); setStay(undefined); resetTransport();
       setCity(place); setPlanDay('1');
@@ -291,6 +365,31 @@ function TravelApp() {
   }
   function chooseStay(place: Place) {
     resetTransport(); setStay(place); setPicker(undefined);
+  }
+  /** Loads the next page of places. Skips empty pages (up to 4 requests) so each tap shows something new. */
+  async function loadMore() {
+    if (!nextPage || loadingMore || !livePlaces) return;
+    const run = exploreRun.current;
+    setLoadingMore(true); setMoreError('');
+    let cursor: PageCursor | null = nextPage;
+    let list = livePlaces;
+    try {
+      for (let tries = 0; cursor && tries < 4; tries++) {
+        const result: ExplorePage = await request<ExplorePage>('/explore/page', { point: city.point, category, ...cursor });
+        if (run !== exploreRun.current) return;
+        const merged = mergePlaces(list, result.places);
+        const added = merged.length - list.length;
+        list = merged;
+        cursor = result.next;
+        setCache(old => ({ ...old, ...Object.fromEntries(result.places.map(p => [p.id, p])) }));
+        if (added) break;
+      }
+      setLivePlaces(list); setNextPage(cursor);
+    } catch (error) {
+      if (run === exploreRun.current) setMoreError((error as Error).message);
+    } finally {
+      if (run === exploreRun.current) setLoadingMore(false);
+    }
   }
   function switchCategory(value: Category) {
     if (value === category) return;
@@ -389,6 +488,8 @@ function TravelApp() {
   const googleOnIos = Platform.OS === 'ios' && !expoGo && Constants.expoConfig?.extra?.iosGoogleMapEnabled;
   const mapEnabled = (Platform.OS === 'ios' && ((!livePlaces && (!stay || stay.example) && city.example) || googleOnIos)) ||
     (Platform.OS === 'android' && (expoGo || Constants.expoConfig?.extra?.androidMapEnabled));
+  // Google's terms only allow Places content on a Google map: on iOS that needs the Google Maps SDK key.
+  const liveMap = Boolean(googleOnIos) || (Platform.OS === 'android' && Boolean(expoGo || Constants.expoConfig?.extra?.androidMapEnabled));
   const visibleItems = trip ? trip.stops.filter(item => item.day === day) : [];
   const demoStay: Place = { id: 'sample-stay', title: 'Sample stay near Toronto Union Station', point: { latitude: 43.644, longitude: -79.391 }, example: true };
   const filters = <>
@@ -399,12 +500,19 @@ function TravelApp() {
       <Text style={s.chipText}>Open now</Text>
       {!livePlaces && <Text style={s.muted}>· needs live hours</Text>}
     </Pressable>
+    {!!livePlaces && <Chips values={sorts} selected={sort} onSelect={setSort} />}
   </>;
   const dayPicker = <>
     <Chips values={Array.from({ length: days }, (_, i) => String(i + 1))} selected={String(day)} onSelect={setPlanDay} />
     {!!trip?.start && <Text style={s.note}>{dayLabel(trip, day)}</Text>}
   </>;
   const today = todayString();
+  const kind = category === 'Food' ? 'restaurants' : category.toLowerCase();
+  const showMore = livePlaces && !loading && <>
+    {!!moreError && <Text style={s.error}>{moreError}</Text>}
+    {nextPage ? <Action label={loadingMore ? 'Loading…' : 'Show more ' + kind} onPress={() => void loadMore()} secondary /> :
+      !!livePlaces.length && <Text style={s.muted}>That’s every {category === 'Food' ? 'restaurant' : 'place'} Google lists within about 6 km of the center of {city.title}.</Text>}
+  </>;
 
   return <SafeAreaView style={s.shell}>
     <StatusBar barStyle="dark-content" backgroundColor="#f6f6ef" />
@@ -417,10 +525,14 @@ function TravelApp() {
         <Ionicons name="chevron-down" size={14} color={green} />
       </Pressable>
     </View>
-    <ScrollView style={s.flex} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" key={tab}>
+    {diningOpened && <View style={[s.flex, tab !== 'Dining' && s.hidden]}>
+      <Dining active={tab === 'Dining'} city={city} stay={stay} onSetStay={() => changePicker('address')}
+        liveMap={liveMap} googleProvider={Boolean(googleOnIos)} tripTitle={trip ? tripName(trip) : 'a new trip'}
+        dayPicker={dayPicker} day={day} onAddToTrip={save} onOpenSample={setSelected} />
+    </View>}
+    {tab !== 'Dining' && <LazyScrollView style={s.flex} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" key={tab}>
       {tab === 'Explore' && <>
-        <ImageBackground source={city.id === 'toronto' ? require('./assets/toronto.jpg') : undefined}
-          imageStyle={s.heroImage} style={s.heroImage}>
+        <HeroCover key={city.id} place={city} style={s.heroImage}>
           <View style={s.hero}>
             <Text style={s.heroRegion}>{city.region || city.address || 'Your destination'}</Text>
             <Text style={s.heroTitle}>{city.title}</Text>
@@ -429,23 +541,28 @@ function TravelApp() {
               <Text style={s.chipText}>Find a destination</Text>
             </Pressable>
           </View>
-        </ImageBackground>
+        </HeroCover>
         <Text style={s.heading}>Discover {city.title}</Text>
         {filters}
+        {category === 'Food' && <Pressable accessibilityRole="button" onPress={() => setTab('Dining')} style={s.toggle}>
+          <Ionicons name="restaurant-outline" size={18} color={green} />
+          <Text style={[s.chipText, s.shrink]}>Find restaurants near you, your stay or on the map in Dining</Text>
+        </Pressable>}
         {loading && <ActivityIndicator color={green} />}
         {!!exploreError && <View style={s.card}><Text style={s.error}>{exploreError}</Text>
           <Action label="Retry search" onPress={() => setRefresh(n => n + 1)} small /></View>}
-        {!livePlaces && !loading && <Text style={s.muted}>Sample guide · Live ratings and hours require a connected service.</Text>}
+        {!livePlaces && !loading && (!apiUrl || !!exploreError) && <Text style={s.muted}>Sample guide · Live ratings and hours require a connected service.</Text>}
         {!!picks.length && <Text style={s.subheading}>Suggested places</Text>}
         {picks.map(place => <PlaceRow key={place.id} place={place} icon={categoryIcons[category]} note={summary(place)}
           detail={reason(place)} onPress={() => setSelected(place)} />)}
-        {!loading && !places.length && <Text style={s.muted}>{openNow && allPlaces.length ?
+        {!loading && !places.length && (!!livePlaces || !apiUrl || !!exploreError) && <Text style={s.muted}>{openNow && allPlaces.length ?
           'Nothing in this category is open right now. Turn off Open now to see everything.' : 'No places found for this category.'}</Text>}
         {!!more.length && <>
-          <Text style={s.subheading}>More places</Text>
+          <Text style={s.subheading}>{picks.length ? 'More places' : 'All places'} · {places.length} {kind}</Text>
           {more.map(place => <PlaceRow key={place.id} place={place} icon={categoryIcons[category]} note={summary(place)}
             onPress={() => setSelected(place)} />)}
         </>}
+        {showMore}
       </>}
       {tab === 'Map' && <>
         <Text style={s.heading}>Explore the map</Text>
@@ -458,7 +575,8 @@ function TravelApp() {
         </MapView> : <Action label={'Open map of ' + city.title} onPress={() => open(mapSearch(cityLabel))} />}
         {loading && <ActivityIndicator color={green} />}
         {!!exploreError && <Text style={s.error}>{exploreError}</Text>}
-        {places.map(place => <PlaceRow key={place.id} place={place} note={summary(place)} onPress={() => setSelected(place)} />)}
+        {sortPlaces(places, sort).map(place => <PlaceRow key={place.id} place={place} note={summary(place)} onPress={() => setSelected(place)} />)}
+        {showMore}
       </>}
       {tab === 'Itinerary' && <>
         {!hydrated && <ActivityIndicator color={green} />}
@@ -516,15 +634,8 @@ function TravelApp() {
         </>}
         {hydrated && trips.length > (trip ? 1 : 0) && <>
           <Text style={s.subheading}>Your trips</Text>
-          {trips.filter(t => t.id !== trip?.id).map(t => <Pressable key={t.id} accessibilityRole="button" style={s.row} onPress={() => openTrip(t)}>
-            <View style={s.rowIcon}><Ionicons name="airplane-outline" color={green} size={20} /></View>
-            <View style={s.flex}>
-              <Text style={s.rowTitle}>{tripName(t)}</Text>
-              <Text style={s.muted}>{[destinationOf(t)?.title, tripDates(t)].filter(Boolean).join(' · ')}</Text>
-              <Text style={s.note}>{t.stops.length} {t.stops.length === 1 ? 'stop' : 'stops'}</Text>
-            </View>
-            <Ionicons name="chevron-forward" size={17} color="#61736c" />
-          </Pressable>)}
+          {trips.filter(t => t.id !== trip?.id).map(t => <TripRow key={t.id} title={tripName(t)} place={destinationOf(t)}
+            details={[destinationOf(t)?.title, tripDates(t)].filter(Boolean).join(' · ')} stops={t.stops.length} onPress={() => openTrip(t)} />)}
         </>}
         {hydrated && <Text style={s.muted}>Your trips are saved on this device.</Text>}
       </>}
@@ -539,7 +650,7 @@ function TravelApp() {
         {finding && <ActivityIndicator color={green} />}
         {!!transportError && <Text style={s.error}>{transportError}</Text>}
         {nearby?.length === 0 && <Text style={s.muted}>No {mode.toLowerCase()} options found within 12 km.</Text>}
-        {nearby?.map(place => <PlaceRow key={place.id} place={place}
+        {nearby?.map(place => <PlaceRow key={place.id} place={place} photo={false} icon="bus-outline"
           note={stay ? distance(stay.point, place.point).toFixed(2) + ' km away · straight-line distance' : undefined}
           onPress={() => setSelected(place)} />)}
         {stay?.example && <Action label={'Search nearby ' + mode.toLowerCase() + ' in Maps'}
@@ -565,18 +676,18 @@ function TravelApp() {
         <Text style={s.muted}>Availability, prices, and reservations are shown on the provider’s site.</Text>
       </>}
       {liveVisible && <Text style={s.attribution}>Google Maps</Text>}
-    </ScrollView>
+    </LazyScrollView>}
     <View style={s.nav}>
       {tabs.map(([label, icon]) => <Pressable accessibilityRole="tab" accessibilityState={{ selected: tab === label }}
         key={label} onPress={() => setTab(label)} style={s.navItem}>
         <View style={[s.navIcon, tab === label && s.navActive]}><Ionicons name={icon} size={22} color={tab === label ? green : '#576b63'} /></View>
-        <Text style={[s.navLabel, tab === label && s.navLabelOn]}>{label}</Text>
+        <Text style={[s.navLabel, tab === label && s.navLabelOn]} numberOfLines={1}>{label}</Text>
       </Pressable>)}
     </View>
 
     <Modal visible={Boolean(picker)} animationType="slide" onRequestClose={() => setPicker(undefined)}>
-      <SafeAreaView style={s.shell}>
-        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.content}>
+      <ModalScreen>
+        <LazyScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.content}>
           <View style={s.modalHeader}><Text style={s.heading}>{picker === 'address' ? 'Set stay location' : 'Choose a destination'}</Text>
             <Action small label="Close" onPress={() => setPicker(undefined)} /></View>
           <Field value={query} change={value => { setOptions(undefined); setSearchError(''); setQuery(value); }}
@@ -595,17 +706,19 @@ function TravelApp() {
           {!apiUrl && picker === 'address' && <>
             <Text style={s.muted}>Connect live search to find transportation around a specific address.</Text>
             {!!query.trim() && <Action label="Find this address in Maps" onPress={() => open(mapSearch(query.trim() + ', ' + cityLabel))} />}
-            {city.id === 'toronto' && <PlaceRow place={demoStay} onPress={() => chooseStay(demoStay)} />}
+            {city.id === 'toronto' && <PlaceRow place={demoStay} photo={false} onPress={() => chooseStay(demoStay)} />}
           </>}
-          {!!options?.length && <Text style={s.attribution}>Google Maps</Text>}
-        </ScrollView>
-      </SafeAreaView>
+          {(!!options?.length || (picker === 'destination' && !!apiUrl)) && <Text style={s.attribution}>Google Maps</Text>}
+        </LazyScrollView>
+      </ModalScreen>
     </Modal>
-    <Modal visible={Boolean(selected)} animationType="slide" onRequestClose={() => setSelected(undefined)}>
-      <SafeAreaView style={s.shell}>
+    <Modal visible={Boolean(selected)} animationType="slide"
+      onRequestClose={() => viewer !== undefined ? setViewer(undefined) : setSelected(undefined)}>
+      <ModalScreen>
         {selected && <ScrollView contentContainerStyle={s.content}>
           <View style={s.modalHeader}><Text style={s.detailTitle}>{selected.title}</Text>
             <Action label="Close" small onPress={() => setSelected(undefined)} /></View>
+          <Gallery place={selected} onOpen={setViewer} />
           <Text style={s.note}>{summary(selected)}</Text>
           {!!reason(selected) && <Text style={s.why}>{reason(selected)}</Text>}
           {!!selected.address && <Text style={s.muted}>{selected.address}</Text>}
@@ -620,12 +733,13 @@ function TravelApp() {
             {dayPicker}
             <Action label={'Save to day ' + day} onPress={() => save(selected)} />
           </View>
-          {!selected.example && <Text style={s.attribution}>Google Maps</Text>}
+          {(!selected.example || !!apiUrl) && <Text style={s.attribution}>Google Maps</Text>}
         </ScrollView>}
-      </SafeAreaView>
+      </ModalScreen>
+      {selected && viewer !== undefined && <PhotoViewer place={selected} start={viewer} onClose={() => setViewer(undefined)} />}
     </Modal>
     <Modal visible={Boolean(planner)} animationType="slide" onRequestClose={() => setPlanner(undefined)}>
-      <SafeAreaView style={s.shell}>
+      <ModalScreen>
         {planner && trip && <ScrollView contentContainerStyle={s.content}>
           <View style={s.modalHeader}><Text style={s.heading}>Suggest a plan</Text>
             <Action small label="Close" onPress={() => setPlanner(undefined)} /></View>
@@ -654,10 +768,10 @@ function TravelApp() {
             {!!apiUrl && <Text style={s.attribution}>Google Maps</Text>}
           </>}
         </ScrollView>}
-      </SafeAreaView>
+      </ModalScreen>
     </Modal>
     <Modal visible={Boolean(editor)} animationType="slide" onRequestClose={() => setEditor(undefined)}>
-      <SafeAreaView style={s.shell}>
+      <ModalScreen>
         {editor && <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.content}>
           <View style={s.modalHeader}><Text style={s.heading}>{editor.id ? 'Edit trip' : 'New trip to ' + city.title}</Text>
             <Action small label="Close" onPress={() => setEditor(undefined)} /></View>
@@ -675,7 +789,7 @@ function TravelApp() {
           <Action label={editor.id ? 'Save changes' : 'Create trip'} onPress={saveEditor} />
           {!!editor.id && <Action secondary label="Delete trip" onPress={() => deleteTrip(editor.id!)} />}
         </ScrollView>}
-      </SafeAreaView>
+      </ModalScreen>
     </Modal>
   </SafeAreaView>;
 }
@@ -685,7 +799,7 @@ export default function App() {
   return <SafeAreaProvider><TravelApp /></SafeAreaProvider>;
 }
 const s = StyleSheet.create({
-  shell: { flex: 1, backgroundColor: '#f6f6ef' }, flex: { flex: 1 }, field: { gap: 5 },
+  shell: { flex: 1, backgroundColor: '#f6f6ef' }, flex: { flex: 1 }, hidden: { display: 'none' }, shrink: { flexShrink: 1 }, field: { gap: 5 },
   top: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 18, minHeight: 64, borderBottomWidth: 1, borderColor: '#e6ebe0' },
   brandIcon: { borderRadius: 13, width: 39, height: 39, backgroundColor: green, alignItems: 'center', justifyContent: 'center' },
   brand: { color: green, fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif', fontWeight: '700', fontSize: 24, flex: 1 },
@@ -708,6 +822,7 @@ const s = StyleSheet.create({
   chipOn: { backgroundColor: green }, chipText: { fontSize: 13, fontWeight: '700', color: green },
   chipTextOn: { fontSize: 13, fontWeight: '700', color: '#fff' },
   row: { flexDirection: 'row', alignItems: 'center', gap: 11, backgroundColor: '#fff', borderRadius: 16, padding: 12, borderWidth: 1, borderColor: '#e7ebe3' },
+  thumb: { width: 68, height: 68, borderRadius: 14, overflow: 'hidden', backgroundColor: '#ecf0e6' },
   rowIcon: { width: 43, height: 43, backgroundColor: '#ecf0e6', borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
   rowTitle: { color: '#193a32', fontSize: 16, fontWeight: '800' },
   card: { gap: 10, padding: 14, backgroundColor: '#fff', borderRadius: 17, borderWidth: 1, borderColor: '#e7ebe3' },
@@ -722,8 +837,8 @@ const s = StyleSheet.create({
   map: { height: 330, width: '100%', borderRadius: 18 }, attribution: { color: '#5a6965', fontSize: 12, fontWeight: '700', alignSelf: 'flex-end' },
   nav: { flexDirection: 'row', backgroundColor: '#fff', borderTopWidth: 1, borderColor: '#e7ebe3', paddingVertical: 8 },
   navItem: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 3 },
-  navIcon: { paddingHorizontal: 12, paddingVertical: 4, borderRadius: 20 }, navActive: { backgroundColor: '#e4eddd' },
-  navLabel: { fontSize: 11, color: '#576b63', fontWeight: '600' }, navLabelOn: { color: green, fontWeight: '800' },
+  navIcon: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 20 }, navActive: { backgroundColor: '#e4eddd' },
+  navLabel: { fontSize: 10.5, color: '#576b63', fontWeight: '600' }, navLabelOn: { color: green, fontWeight: '800' },
   modalHeader: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 },
   label: { color: green, fontWeight: '700' }, input: { minHeight: 46, borderWidth: 1, borderColor: '#cedbd0', backgroundColor: '#fff', color: '#193a32', borderRadius: 12, paddingHorizontal: 12, fontSize: 16 },
 });
