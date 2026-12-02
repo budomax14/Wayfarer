@@ -10,12 +10,12 @@ import {
   ActivityIndicator, Alert, Linking, Modal, NativeScrollEvent, NativeSyntheticEvent, Platform, Pressable, ScrollView,
   StyleSheet, Text, TextInput, View,
 } from 'react-native';
-import * as Location from 'expo-location';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import MapView, { Marker, PROVIDER_GOOGLE, Region } from 'react-native-maps';
 import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useDeviceLocation } from './location';
 import { apiUrl, Destination, distance, examples, mapSearch, Place, Point, request } from './travel';
 import { CoverImage, Gallery, LazyScrollView, PhotoCredit, PhotoViewer, useCover } from './photos';
 import {
@@ -28,9 +28,6 @@ import {
 type Icon = keyof typeof Ionicons.glyphMap;
 type OriginMode = 'me' | 'stay' | 'destination' | 'area';
 type View3 = 'list' | 'map' | 'saved';
-type LocationState = {
-  state: 'checking' | 'asking' | 'locating' | 'ready' | 'denied' | 'off' | 'error'; point?: Point; canAsk?: boolean;
-};
 type SearchParams = { point: Point; radius: Radius; cuisine?: string; diet?: Diet; query?: string };
 export type DiningProps = {
   /** False while another tab is showing; the screen stays mounted so results survive tab switches. */
@@ -54,17 +51,16 @@ function openUrl(url?: string) {
   if (!url || !/^(https:\/\/|tel:)/i.test(url)) return;
   void Linking.openURL(url).catch(() => Alert.alert('Could not open link', 'Try again in a moment.'));
 }
-const toPoint = (l: Location.LocationObject): Point => ({ latitude: l.coords.latitude, longitude: l.coords.longitude });
 const domain = (url: string) => url.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/.*$/, '');
 
 // ---- Small building blocks ----
-function Stars({ rating, size = 14 }: { rating: number; size?: number }) {
+export function Stars({ rating, size = 14 }: { rating: number; size?: number }) {
   return <View style={s.stars} accessible accessibilityLabel={rating.toFixed(1) + ' out of 5 stars'}>
     {[1, 2, 3, 4, 5].map(i => <Ionicons key={i} size={size} color="#e0a526"
       name={rating >= i - 0.25 ? 'star' : rating >= i - 0.75 ? 'star-half' : 'star-outline'} />)}
   </View>;
 }
-function RatingLine({ r, large = false }: { r: Restaurant; large?: boolean }) {
+export function RatingLine({ r, large = false }: { r: Restaurant; large?: boolean }) {
   if (r.rating === undefined) return <Text style={s.muted}>No Google ratings yet</Text>;
   return <View style={s.inline}>
     <Text style={[s.ratingValue, large && s.ratingLarge]}>{r.rating.toFixed(1)}</Text>
@@ -72,7 +68,7 @@ function RatingLine({ r, large = false }: { r: Restaurant; large?: boolean }) {
     {!!r.reviews && <Text style={s.muted}>({r.reviews.toLocaleString()}{large ? r.reviews === 1 ? ' Google review' : ' Google reviews' : ''})</Text>}
   </View>;
 }
-function StatusLine({ r, hours = true }: { r: Restaurant; hours?: boolean }) {
+export function StatusLine({ r, hours = true }: { r: Restaurant; hours?: boolean }) {
   const status = openStatus(r);
   const today = hours ? todayHours(r) : undefined;
   return <Text style={s.small} numberOfLines={2}>
@@ -102,17 +98,17 @@ function Services({ r }: { r: Restaurant }) {
       <Text style={value ? s.badgeText : s.badgeTextOff}>{label}</Text>
     </View>)}</View>;
 }
-function Chip({ label, on = false, onPress, icon }: { label: string; on?: boolean; onPress: () => void; icon?: Icon }) {
+export function Chip({ label, on = false, onPress, icon }: { label: string; on?: boolean; onPress: () => void; icon?: Icon }) {
   return <Pressable accessibilityRole="button" accessibilityState={{ selected: on }} onPress={onPress} style={[s.chip, on && s.chipOn]}>
     {!!icon && <Ionicons name={icon} size={14} color={on ? '#fff' : green} />}
     <Text style={on ? s.chipTextOn : s.chipText}>{label}</Text>
   </Pressable>;
 }
-function ChipRow({ children }: { children: ReactNode }) {
+export function ChipRow({ children }: { children: ReactNode }) {
   return <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
     contentContainerStyle={s.chipRow} style={s.chipScroll}>{children}</ScrollView>;
 }
-function Button({ label, onPress, secondary = false, icon, disabled = false }: {
+export function Button({ label, onPress, secondary = false, icon, disabled = false }: {
   label: string; onPress: () => void; secondary?: boolean; icon?: Icon; disabled?: boolean;
 }) {
   return <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
@@ -205,7 +201,6 @@ function PreviewCard({ r, origin, originLabel, time, routesOff, requestTime, fav
 export function Dining(props: DiningProps) {
   const { active, city, stay, onSetStay, liveMap, googleProvider } = props;
   const insets = useSafeAreaInsets();
-  const [loc, setLoc] = useState<LocationState>({ state: 'checking' });
   const [mode, setMode] = useState<OriginMode>('me');
   const [area, setArea] = useState<Point>();
   const [radius, setRadius] = useState<Radius>(5);
@@ -234,6 +229,7 @@ export function Dining(props: DiningProps) {
   const [routesOff, setRoutesOff] = useState(false);
   const [mapMoved, setMapMoved] = useState(false);
   const [started, setStarted] = useState(false);
+  const { loc, locate, blocked, openSettings } = useDeviceLocation();
 
   const origin: Point | undefined = mode === 'me' ? loc.point : mode === 'stay' ? stay?.point : mode === 'area' ? area : city.point;
   const originKey = origin ? origin.latitude.toFixed(4) + ',' + origin.longitude.toFixed(4) : '';
@@ -241,27 +237,6 @@ export function Dining(props: DiningProps) {
   const place = mode === 'me' ? 'near you' : mode === 'stay' ? 'near ' + (stay?.title ?? 'your stay') : mode === 'area' ? 'in this map area' : 'in ' + city.title;
 
   // ---- Location ----
-  const locate = useCallback(async (ask: boolean) => {
-    try {
-      let permission = await Location.getForegroundPermissionsAsync();
-      if (!permission.granted && ask && permission.canAskAgain) {
-        setLoc(old => ({ ...old, state: 'asking' }));
-        permission = await Location.requestForegroundPermissionsAsync();
-      }
-      if (!permission.granted) { setLoc(old => ({ ...old, state: 'denied', canAsk: permission.canAskAgain })); return false; }
-      if (!(await Location.hasServicesEnabledAsync())) { setLoc(old => ({ ...old, state: 'off' })); return false; }
-      setLoc(old => ({ ...old, state: 'locating' }));
-      const last = await Location.getLastKnownPositionAsync({ maxAge: 5 * 60000, requiredAccuracy: 500 });
-      if (last) setLoc({ state: 'ready', point: toPoint(last) });
-      const fresh = toPoint(await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }));
-      // Keep the quick position when the precise one is close by, so the search doesn't run twice.
-      setLoc(old => old.point && distance(old.point, fresh) < 0.2 ? { state: 'ready', point: old.point } : { state: 'ready', point: fresh });
-      return true;
-    } catch {
-      setLoc(old => ({ state: old.point ? 'ready' : 'error', point: old.point }));
-      return Boolean(loc.point);
-    }
-  }, [loc.point]);
   // Ask for location the first time the traveler opens Dining; without it, search around the destination.
   useEffect(() => {
     if (!active || started) return;
@@ -269,12 +244,7 @@ export function Dining(props: DiningProps) {
     void locate(true).then(ok => { if (!ok) setMode(m => m === 'me' ? 'destination' : m); });
   }, [active, started, locate]);
   function chooseMyLocation() {
-    if (loc.state === 'denied' && !loc.canAsk) {
-      Alert.alert('Location is off for Wayfarer', 'Allow location access in Settings to find restaurants near you.', [
-        { text: 'Not now', style: 'cancel' }, { text: 'Open Settings', onPress: () => void Linking.openSettings() },
-      ]);
-      return;
-    }
+    if (blocked) { openSettings(); return; }
     if (loc.point) { setMode('me'); void locate(false); return; }
     setMode('me');
     void locate(true).then(ok => { if (!ok) setMode('destination'); });

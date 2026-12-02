@@ -1,0 +1,79 @@
+[
+  {
+    "id": "mta-subway",
+    "name": "MTA New York City Subway",
+    "region": "New York City",
+    "enabled": false,
+    "_note": "Verify both URLs on https://www.mta.info/developers before enabling. Set MTA_API_KEY only if MTA asks for a key; an empty header is ignored.",
+    "bbox": [40.49, -74.27, 40.92, -73.68],
+    "static": "",
+    "realtime": {
+      "trips": [
+        "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs",
+        "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs-ace",
+        "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs-bdfm",
+        "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs-g",
+        "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs-jz",
+        "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs-nqrw",
+        "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs-l",
+        "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs-si"
+      ]
+    },
+    "headers": { "x-api-key": "$MTA_API_KEY" },
+    "timezone": "America/New_York"
+  },
+  {
+    "id": "ttc-surface",
+    "name": "Toronto Transit Commission (buses and streetcars)",
+    "region": "Toronto",
+    "enabled": false,
+    "_note": "Realtime URLs as listed in the Mobility Database. Set the static GTFS URL from TTC's page on open.toronto.ca and check its licence.",
+    "bbox": [43.58, -79.64, 43.86, -79.11],
+    "static": "",
+    "realtime": {
+      "trips": "https://bustime.ttc.ca/gtfsrt/trips",
+      "vehicles": "https://bustime.ttc.ca/gtfsrt/vehicles"
+    },
+    "timezone": "America/Toronto"
+  },
+  {
+    "id": "nj-transit",
+    "name": "NJ Transit",
+    "region": "New Jersey",
+    "enabled": false,
+    "_note": "Register with NJ Transit's developer program for GTFS and GTFS Realtime access, then fill in the URLs and key header.",
+    "bbox": [38.9, -75.6, 41.4, -73.9],
+    "static": "",
+    "realtime": {}
+  },
+  {
+    "id": "go-transit",
+    "name": "GO Transit (Metrolinx)",
+    "region": "Greater Toronto and Hamilton Area",
+    "enabled": false,
+    "_note": "Request a key from Metrolinx's Open Data program, then fill in the URLs.",
+    "bbox": [42.9, -80.6, 44.6, -78.2],
+    "static": "",
+    "realtime": {}
+  },
+  {
+    "id": "miami-dade",
+    "name": "Miami-Dade Transit",
+    "region": "Miami-Dade County",
+    "enabled": false,
+    "_note": "Use the GTFS and realtime URLs from Miami-Dade County's developer resources.",
+    "bbox": [25.13, -80.88, 25.98, -80.11],
+    "static": "",
+    "realtime": {}
+  },
+  {
+    "id": "tri-rail",
+    "name": "Tri-Rail (SFRTA)",
+    "region": "South Florida",
+    "enabled": false,
+    "_note": "Use the GTFS and realtime URLs published by SFRTA.",
+    "bbox": [25.7, -80.45, 26.75, -80.03],
+    "static": "",
+    "realtime": {}
+  }
+]

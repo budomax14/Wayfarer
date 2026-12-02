@@ -13,6 +13,8 @@ export default {
   icon: './assets/icon.png',
   plugins: [
     'expo-font',
+    // Local notifications only (departure reminders, disruption alerts). No push service is used.
+    'expo-notifications',
     ['expo-location', {
       locationWhenInUsePermission: 'Wayfarer uses your location to find restaurants near you and show how far away they are.',
       isIosBackgroundLocationEnabled: false, isAndroidBackgroundLocationEnabled: false,
