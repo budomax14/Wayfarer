@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { formatDate, monthGrid, shiftMonth, todayString } from './travel';
 
@@ -14,6 +14,8 @@ export function DateField({ label, value, onChange, min, max, placeholder = 'Cho
 }) {
   const [open, setOpen] = useState(false);
   const [month, setMonth] = useState('');
+  // SafeAreaView can report zero insets inside a Modal on iOS; use the root provider's insets.
+  const insets = useSafeAreaInsets();
   function show() {
     setMonth((value || (min && min > todayString() ? min : todayString())).slice(0, 7));
     setOpen(true);
@@ -28,8 +30,9 @@ export function DateField({ label, value, onChange, min, max, placeholder = 'Cho
       <Text style={value ? s.value : s.placeholder}>{value ? formatDate(value, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }) : placeholder}</Text>
     </Pressable>
     <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
-      <Pressable style={s.backdrop} onPress={() => setOpen(false)} accessibilityLabel="Close calendar">
-        <SafeAreaView>
+      <Pressable style={[s.backdrop, { paddingTop: 16 + insets.top, paddingBottom: 16 + insets.bottom,
+        paddingLeft: 16 + insets.left, paddingRight: 16 + insets.right }]} onPress={() => setOpen(false)} accessibilityLabel="Close calendar">
+        <View>
           <Pressable style={s.sheet} onPress={() => undefined}>
             <Text style={s.title}>{label}</Text>
             <View style={s.monthRow}>
@@ -65,7 +68,7 @@ export function DateField({ label, value, onChange, min, max, placeholder = 'Cho
                 <Text style={s.linkText}>Cancel</Text></Pressable>
             </View>
           </Pressable>
-        </SafeAreaView>
+        </View>
       </Pressable>
     </Modal>
   </View>;

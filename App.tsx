@@ -3,7 +3,7 @@ import {
   ActivityIndicator, Alert, ImageBackground, Linking, Modal, Platform, Pressable,
   ScrollView, StatusBar, StyleSheet, Text, TextInput, View,
 } from 'react-native';
-import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import MapView, { Marker, PROVIDER_GOOGLE } from 'react-native-maps';
@@ -33,6 +33,16 @@ const green = '#123b34';
 function open(url: string) {
   if (!/^https:\/\//i.test(url)) return;
   void Linking.openURL(url).catch(() => Alert.alert('Could not open link', 'Try again in a moment.'));
+}
+/**
+ * Full-screen modal content padded by the device's safe area. SafeAreaView can report zero insets inside
+ * a Modal on iOS, so this uses the insets measured by the root SafeAreaProvider instead.
+ */
+function ModalScreen({ children }: { children: React.ReactNode }) {
+  const insets = useSafeAreaInsets();
+  return <View style={[s.shell, { paddingTop: insets.top, paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right }]}>
+    {children}
+  </View>;
 }
 function Action({ label, onPress, small = false, secondary = false }: {
   label: string; onPress: () => void; small?: boolean; secondary?: boolean;
@@ -597,7 +607,7 @@ function TravelApp() {
     </View>
 
     <Modal visible={Boolean(picker)} animationType="slide" onRequestClose={() => setPicker(undefined)}>
-      <SafeAreaView style={s.shell}>
+      <ModalScreen>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.content}>
           <View style={s.modalHeader}><Text style={s.heading}>{picker === 'address' ? 'Set stay location' : 'Choose a destination'}</Text>
             <Action small label="Close" onPress={() => setPicker(undefined)} /></View>
@@ -621,10 +631,10 @@ function TravelApp() {
           </>}
           {!!options?.length && <Text style={s.attribution}>Google Maps</Text>}
         </ScrollView>
-      </SafeAreaView>
+      </ModalScreen>
     </Modal>
     <Modal visible={Boolean(selected)} animationType="slide" onRequestClose={() => setSelected(undefined)}>
-      <SafeAreaView style={s.shell}>
+      <ModalScreen>
         {selected && <ScrollView contentContainerStyle={s.content}>
           <View style={s.modalHeader}><Text style={s.detailTitle}>{selected.title}</Text>
             <Action label="Close" small onPress={() => setSelected(undefined)} /></View>
@@ -644,10 +654,10 @@ function TravelApp() {
           </View>
           {!selected.example && <Text style={s.attribution}>Google Maps</Text>}
         </ScrollView>}
-      </SafeAreaView>
+      </ModalScreen>
     </Modal>
     <Modal visible={Boolean(planner)} animationType="slide" onRequestClose={() => setPlanner(undefined)}>
-      <SafeAreaView style={s.shell}>
+      <ModalScreen>
         {planner && trip && <ScrollView contentContainerStyle={s.content}>
           <View style={s.modalHeader}><Text style={s.heading}>Suggest a plan</Text>
             <Action small label="Close" onPress={() => setPlanner(undefined)} /></View>
@@ -676,10 +686,10 @@ function TravelApp() {
             {!!apiUrl && <Text style={s.attribution}>Google Maps</Text>}
           </>}
         </ScrollView>}
-      </SafeAreaView>
+      </ModalScreen>
     </Modal>
     <Modal visible={Boolean(editor)} animationType="slide" onRequestClose={() => setEditor(undefined)}>
-      <SafeAreaView style={s.shell}>
+      <ModalScreen>
         {editor && <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.content}>
           <View style={s.modalHeader}><Text style={s.heading}>{editor.id ? 'Edit trip' : 'New trip to ' + city.title}</Text>
             <Action small label="Close" onPress={() => setEditor(undefined)} /></View>
@@ -697,7 +707,7 @@ function TravelApp() {
           <Action label={editor.id ? 'Save changes' : 'Create trip'} onPress={saveEditor} />
           {!!editor.id && <Action secondary label="Delete trip" onPress={() => deleteTrip(editor.id!)} />}
         </ScrollView>}
-      </SafeAreaView>
+      </ModalScreen>
     </Modal>
   </SafeAreaView>;
 }
