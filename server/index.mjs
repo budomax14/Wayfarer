@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { createTransit } from './transit.mjs';
 
 const key = process.env.GOOGLE_PLACES_KEY;
 const port = Number(process.env.PORT || 8787);
@@ -433,9 +434,18 @@ async function travelTimes(input) {
   return { available: true, times };
 }
 
+const transit = createTransit({
+  key, fail, location, googleRaw, distanceKm, cleanPlace: cleanRestaurant, limiter, clientAddress, searchLimit: limit,
+});
+
 async function handle(req) {
   const path = new URL(req.url, 'http://localhost').pathname;
   if (path === '/health' && req.method === 'GET') return { configured: Boolean(key) };
+  if (path.startsWith('/transit/') || path.startsWith('/rentals')) {
+    const result = await transit(path, req, read);
+    if (result !== undefined) return result;
+    throw fail(404, 'Unknown endpoint.');
+  }
   const photo = req.method === 'GET' && photoPath.exec(path);
   if (photo) {
     if (!photoLimit(clientAddress(req))) throw fail(429, 'Too many photo requests. Try again in a minute.');

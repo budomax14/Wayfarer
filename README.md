@@ -20,7 +20,7 @@ Use an Expo Go version that supports SDK 55 or create a matching development bui
 3. Set `EXPO_PUBLIC_API_URL` to the server URL reachable from your phone. For development on the same Wi-Fi, use your computer's LAN IP, such as `http://192.168.1.10:8787`. Use HTTPS for production. Restart Metro after changing the app environment.
 4. For maps with embedded live pins in signed builds, enable **Maps SDK for Android** and **Maps SDK for iOS**. Set `ANDROID_MAPS_KEY` and `IOS_MAPS_KEY` at build time. Restrict the Android key to the package plus the signing SHA-1 and the iOS key to the bundle identifier. Rebuild after changing keys. External Google Maps links work without native keys.
 
-The server performs live lookups for categories, place details, addresses, and nearby transport. Closing times come from current hours when Google provides them and ratings include counts where available. Recommendations use rating, number of ratings, and current open status. Explore lists every place it finds with its rating and review count, sortable by Recommended, Highest rated, or Most reviewed. **Show more** pages through Google results across a 3 × 3 grid of 4 km squares around the destination (about 12 km across), so a busy city can return hundreds of restaurants; each tap is one Places Text Search request. Transport distance is straight-line distance. The app stores itineraries on the device and saves live Google place IDs for later retrieval. The address selected in Transport stays in the current app session and goes to the configured Places backend when searched.
+The server performs live lookups for categories, place details and addresses. Closing times come from current hours when Google provides them and ratings include counts where available. Recommendations use rating, number of ratings, and current open status. Explore lists every place it finds with its rating and review count, sortable by Recommended, Highest rated, or Most reviewed. **Show more** pages through Google results across a 3 × 3 grid of 4 km squares around the destination (about 12 km across), so a busy city can return hundreds of restaurants; each tap is one Places Text Search request. The app stores itineraries on the device and saves live Google place IDs for later retrieval. The address selected in Transport stays in the current app session and goes to the configured Places backend when searched.
 
 ## Photos
 
@@ -65,6 +65,37 @@ Storage: Google's terms don't allow storing Places photos or photo references be
 
 **Storage and Google's policies.** Restaurant data, photos, reviews and travel times are kept in memory for the app session only. The device stores favorites and trip stops as place IDs, which Google allows keeping indefinitely. Screens with Places content show the Google Maps attribution, photos show their authors, and reviews show the reviewer's name and photo linked to their Google Maps profile.
 
+## Getting around (Transport tab)
+
+The Transport tab has four sections. Each one can search near the traveler (location permission is requested "while using the app"), a hotel, Airbnb, airport or any address chosen through the place picker, or the destination.
+
+- **Nearby.** Bus stops, subway, train and tram stations and ferry terminals on a list or map, with radius 0.25–5 mi and a mode filter. Stops from a connected agency come first and are tagged **Live** (realtime feed) or **Timetable** (static GTFS). Stops that only Google Maps knows are listed too, without times. Walking times for the nearest 25 stops come from the Routes API.
+- **Stop page.** Line badges in agency colors, wheelchair information as the agency or Google reports it, walking directions, service alerts, and a departure board refreshed every 30 seconds while it's open, with the last-updated time. Each departure is labeled **Live** or **Scheduled** and shows its countdown, delay, cancellation and platform when the agency provides them. Timetable networks also show today's first and last departure per line. Tapping a live departure shows the trip's upcoming stops with predicted times, and the vehicle on the map when the agency publishes positions.
+- **Plan.** Enter any destination to compare walking, cycling, driving, rental car and public transit. Transit includes Google's alternatives plus bus-only, subway-only and rail-only searches, which find ferry, tram and mixed routes when Google offers them. Each option shows duration, distance, departure and arrival times, transfers, walking, and the fare when Google has the agency's published fare. Sort by fastest, cheapest, fewest transfers or least walking. Transit times in the planner are Google's schedule data and are labeled as scheduled. Uber and Lyft appear as placeholders for a future integration.
+- **Rentals.** Car rental agencies from Google Places (all brands and independents) with photos, ratings, hours, distance, address, phone, and links to the agency's website for booking. Google doesn't provide brand logos, so agencies are shown with their Google photos. **Check available vehicles** asks the authorized rental partners in `server/rentals.mjs`. None is configured, so the app explains that vehicles and prices come from the agency's site. It never shows estimated prices or claims availability.
+- **Alerts.** Save a planned route to have its fastest transit option checked when the app opens and every 5 minutes while it's open, against the connected agencies' alerts. Affected routes show the alerts and alternatives that avoid the affected lines. With disruption notifications turned on, new alerts trigger a local notification. Departure reminders schedule a local notification 5, 10 or 15 minutes before a transit route's departure. There is no background checking or push service.
+
+### Live transit providers
+
+The server picks providers by location (`server/transit.mjs`):
+
+| Network | How | Status |
+| --- | --- | --- |
+| Transport for London (tube, bus, DLR, Overground, Elizabeth line, tram, river) | TfL Unified API: stops, live arrivals, vehicle's next stops, line status | Built in. Works without a key; set `TFL_APP_KEY` for production limits. TfL doesn't publish vehicle coordinates. |
+| Any GTFS + GTFS Realtime network | `server/gtfs.mjs`: static timetable (stops, routes, trips, calendars, stop times) plus TripUpdates, VehiclePositions and Alerts | Configure in `server/transit-networks.json` |
+| Everywhere else | Google Places stops without times, plus the Google Routes planner | Built in |
+
+To add a network, copy `server/transit-networks.example.json` to `server/transit-networks.json`, fill in the agency's static GTFS zip and realtime URLs, set `"enabled": true` and restart the server. Write keys as `$ENV_NAME` and set them in the server environment. The example lists MTA Subway and TTC buses and streetcars with realtime URLs from community and Mobility Database sources. Both need the static GTFS URL and a check against the agency's developer page first. NJ Transit, GO Transit, Miami-Dade Transit and Tri-Rail are listed as placeholders: register with each agency for access and fill in the URLs it gives you. Check each agency's data licence for attribution terms.
+
+Each server process downloads a network's static GTFS on startup and once a day, and keeps it in memory. Large networks with `stop_times.txt` can use several hundred MB; set `"schedule": false` to skip timetables and show live departures only. Realtime feeds are cached for 20 seconds and shared by all clients.
+
+### Setup
+
+1. Enable **Routes API** for the server key. It's needed for the planner and walking times.
+2. Rebuild the app: `expo-notifications` and `expo-location` are native modules.
+3. Optional: set `TFL_APP_KEY` and configure GTFS networks as above.
+4. Rate limits: `RATE_LIMIT_PLANS_*` for the planner (each plan is up to 7 Routes requests) and `RATE_LIMIT_LIVE_*` for departure, trip, vehicle and alert refreshes.
+
 ## Trips
 
 Travelers can keep several trips, including more than one to the same city. A trip can have dates; its days then follow the dates and show them, such as "Day 2 · Tue, Dec 15". Without dates, travelers add and remove days themselves. Stops can be reordered within a day and moved to the day before or after. Shortening a trip's dates moves stops from removed days to the last day instead of deleting them. **Suggest a plan** fills a trip's open spots. The traveler picks interests and stops per day, reviews the suggestions by day, and confirms before anything is added. Existing stops are never moved or removed. Suggestions favor well-rated places with many reviews and group nearby places on the same day. On dated trips with live hours, a place regularly closed on a day is scheduled on another day. Without a connected service, suggestions come from the sample guide.
@@ -75,7 +106,7 @@ Trips are stored on the device under `wayfarer-trips-v2`. Itineraries saved by v
 
 ## Lodging and rides
 
-Hotels open Booking.com with destination, dates, and adult count. Dates are chosen from a calendar and default to the current trip's dates. To earn commission on hotel bookings, join the Booking.com affiliate program and set `EXPO_PUBLIC_BOOKING_AID` to your affiliate ID; links then include it as `aid`. Airbnb opens the corresponding search. Availability and prices are shown by the provider. Stays currently use outbound searches; adding in-app inventory requires approved access to a suitable provider. Uber and Lyft reservations are deferred.
+Hotels open Booking.com with destination, dates, and adult count. Dates are chosen from a calendar and default to the current trip's dates. To earn commission on hotel bookings, join the Booking.com affiliate program and set `EXPO_PUBLIC_BOOKING_AID` to your affiliate ID; links then include it as `aid`. Airbnb opens the corresponding search. Availability and prices are shown by the provider. Stays currently use outbound searches; adding in-app inventory requires approved access to a suitable provider. Uber and Lyft are placeholders in the route planner, ready for a future integration.
 
 ## Builds and release
 

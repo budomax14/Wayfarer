@@ -11,11 +11,12 @@ import Constants, { ExecutionEnvironment } from 'expo-constants';
 import {
   addDay, addDays, addStop, apiUrl, applySuggestions, suggestPlan, Suggestion, categories, Category, checkTripDates, closing, dayLabel, Destination, destinations,
   distance, examples, ExplorePage, lodgingUrl, mergePlaces, PageCursor, Sort, sortPlaces, sorts, mapPlace, mapSearch, migrateV1, moveStopToDay, newId, Place, reason, recommended,
-  removeDay, removeStop, reorderStop, request, todayString, Transport, transportModes, Trip, tripDates, tripDays, withDates,
+  removeDay, removeStop, reorderStop, request, todayString, Trip, tripDates, tripDays, withDates,
 } from './src/travel';
 import { DateField } from './src/DatePicker';
 import { CoverImage, Gallery, HeroCover, LazyScrollView, PhotoCredit, PhotoViewer, useCover } from './src/photos';
 import { Dining } from './src/Dining';
+import { Transport } from './src/Transport';
 
 type Tab = 'Explore' | 'Dining' | 'Map' | 'Itinerary' | 'Transport' | 'Stays';
 type Icon = keyof typeof Ionicons.glyphMap;
@@ -145,6 +146,9 @@ function TravelApp() {
   // Dining stays mounted after its first visit so its results and location survive tab switches.
   const [diningOpened, setDiningOpened] = useState(false);
   useEffect(() => { if (tab === 'Dining') setDiningOpened(true); }, [tab]);
+  // Transport also stays mounted, so saved-route checks and live boards keep their state.
+  const [transportOpened, setTransportOpened] = useState(false);
+  useEffect(() => { if (tab === 'Transport') setTransportOpened(true); }, [tab]);
   const [category, setCategory] = useState<Category>('Attractions');
   const [livePlaces, setLivePlaces] = useState<Place[]>();
   const [loading, setLoading] = useState(false);
@@ -166,10 +170,6 @@ function TravelApp() {
   const [searchError, setSearchError] = useState('');
   const [searching, setSearching] = useState(false);
   const [stay, setStay] = useState<Place>();
-  const [mode, setMode] = useState<Transport>('Bus');
-  const [nearby, setNearby] = useState<Place[]>();
-  const [transportError, setTransportError] = useState('');
-  const [finding, setFinding] = useState(false);
   const [trips, setTrips] = useState<Trip[]>([]);
   const [activeTripId, setActiveTripId] = useState<string>();
   const [editor, setEditor] = useState<Editor>();
@@ -202,7 +202,7 @@ function TravelApp() {
   const cityLabel = [city.title, city.region || (city.address !== city.title ? city.address : '')].filter(Boolean).join(', ');
   const destinationOf = (t: Trip): Destination | undefined => t.example ?? (t.destinationId === city.id ? city : cache[t.destinationId]);
   const tripName = (t: Trip) => t.name.trim() || 'Trip to ' + (destinationOf(t)?.title ?? 'your destination');
-  const liveVisible = Boolean(livePlaces || selected && !selected.example || nearby?.length || options?.some(p => !p.example) ||
+  const liveVisible = Boolean(livePlaces || selected && !selected.example || options?.some(p => !p.example) ||
     stay && !stay.example || (!city.example) || tab === 'Itinerary' && (trip?.stops.some(item => !item.example) || trips.some(t => !t.example)));
 
   useEffect(() => {
@@ -302,19 +302,6 @@ function TravelApp() {
     return () => { clearTimeout(timer); controller.abort(); };
   }, [picker, query, cityLabel]);
 
-  useEffect(() => {
-    if (!apiUrl || !stay || stay.example) return;
-    const controller = new AbortController();
-    setFinding(true);
-    request<Place[]>('/nearby', { point: stay.point, mode }, controller.signal)
-      .then(result => {
-        if (!controller.signal.aborted) setNearby(result.sort((a, b) => distance(stay.point, a.point) - distance(stay.point, b.point)));
-      }).catch(error => {
-        if (!controller.signal.aborted) setTransportError(error.message);
-      }).finally(() => { if (!controller.signal.aborted) setFinding(false); });
-    return () => controller.abort();
-  }, [mode, stay]);
-
   // Live stops and trip destinations are saved by place ID only; fetch their details when the itinerary is shown.
   useEffect(() => {
     if (tab !== 'Itinerary' || !apiUrl) return;
@@ -351,20 +338,17 @@ function TravelApp() {
   function changePicker(value: 'destination' | 'address') {
     setQuery(''); setOptions(undefined); setSearchError(''); setPicker(value);
   }
-  function resetTransport() {
-    setNearby(undefined); setTransportError(''); setFinding(false);
-  }
   function chooseDestination(place: Destination, nextTab: Tab = 'Explore') {
     restoring.current = undefined;
     if (place.id !== city.id) {
-      setLivePlaces(undefined); setExploreError(''); setStay(undefined); resetTransport();
+      setLivePlaces(undefined); setExploreError(''); setStay(undefined);
       setCity(place); setPlanDay('1');
     }
     setTab(nextTab);
     setPicker(undefined);
   }
   function chooseStay(place: Place) {
-    resetTransport(); setStay(place); setPicker(undefined);
+    setStay(place); setPicker(undefined);
   }
   /** Loads the next page of places. Skips empty pages (up to 4 requests) so each tap shows something new. */
   async function loadMore() {
@@ -530,7 +514,11 @@ function TravelApp() {
         liveMap={liveMap} googleProvider={Boolean(googleOnIos)} tripTitle={trip ? tripName(trip) : 'a new trip'}
         dayPicker={dayPicker} day={day} onAddToTrip={save} onOpenSample={setSelected} />
     </View>}
-    {tab !== 'Dining' && <LazyScrollView style={s.flex} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" key={tab}>
+    {transportOpened && <View style={[s.flex, tab !== 'Transport' && s.hidden]}>
+      <Transport active={tab === 'Transport'} city={city} stay={stay} onSetStay={() => changePicker('address')}
+        liveMap={liveMap} googleProvider={Boolean(googleOnIos)} />
+    </View>}
+    {tab !== 'Dining' && tab !== 'Transport' && <LazyScrollView style={s.flex} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" key={tab}>
       {tab === 'Explore' && <>
         <HeroCover key={city.id} place={city} style={s.heroImage}>
           <View style={s.hero}>
@@ -639,27 +627,6 @@ function TravelApp() {
         </>}
         {hydrated && <Text style={s.muted}>Your trips are saved on this device.</Text>}
       </>}
-      {tab === 'Transport' && <>
-        <Text style={s.heading}>Getting around</Text>
-        <View style={s.card}>
-          <Text style={s.rowTitle}>Where are you staying?</Text>
-          <Text style={s.muted}>{stay?.title ?? 'Choose a hotel or enter an address to find nearby transport.'}</Text>
-          <Action label={stay ? 'Change stay' : 'Set stay location'} small onPress={() => changePicker('address')} />
-        </View>
-        <Chips values={transportModes} selected={mode} onSelect={value => { if (value !== mode) { resetTransport(); setMode(value); } }} />
-        {finding && <ActivityIndicator color={green} />}
-        {!!transportError && <Text style={s.error}>{transportError}</Text>}
-        {nearby?.length === 0 && <Text style={s.muted}>No {mode.toLowerCase()} options found within 12 km.</Text>}
-        {nearby?.map(place => <PlaceRow key={place.id} place={place} photo={false} icon="bus-outline"
-          note={stay ? distance(stay.point, place.point).toFixed(2) + ' km away · straight-line distance' : undefined}
-          onPress={() => setSelected(place)} />)}
-        {stay?.example && <Action label={'Search nearby ' + mode.toLowerCase() + ' in Maps'}
-          onPress={() => open(mapSearch(({ Bus: 'bus stops', Train: 'train stations', 'Car rental': 'car rental' })[mode] +
-            ' near ' + stay.point.latitude + ',' + stay.point.longitude))} />}
-        <Text style={s.subheading}>Rideshare</Text>
-        <View style={s.card}><Text style={s.rowTitle}>Uber and Lyft</Text>
-          <Text style={s.muted}>Reservations will be available after setup.</Text></View>
-      </>}
       {tab === 'Stays' && <>
         <Text style={s.heading}>Find a stay</Text>
         <Text style={s.muted}>Search hotels and vacation rentals in {city.title} for your dates.</Text>
@@ -688,10 +655,10 @@ function TravelApp() {
     <Modal visible={Boolean(picker)} animationType="slide" onRequestClose={() => setPicker(undefined)}>
       <ModalScreen>
         <LazyScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.content}>
-          <View style={s.modalHeader}><Text style={s.heading}>{picker === 'address' ? 'Set stay location' : 'Choose a destination'}</Text>
+          <View style={s.modalHeader}><Text style={s.heading}>{picker === 'address' ? 'Set your stay or starting point' : 'Choose a destination'}</Text>
             <Action small label="Close" onPress={() => setPicker(undefined)} /></View>
           <Field value={query} change={value => { setOptions(undefined); setSearchError(''); setQuery(value); }}
-            placeholder={picker === 'address' ? 'Hotel name or full address' : 'Search for a city'} />
+            placeholder={picker === 'address' ? 'Hotel, Airbnb address, airport or full address' : 'Search for a city'} />
           {searching && <ActivityIndicator color={green} />}
           {!!searchError && <Text style={s.error}>{searchError}</Text>}
           {options?.length === 0 && <Text style={s.muted}>No matches found. Try a more specific search.</Text>}
