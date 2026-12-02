@@ -4,7 +4,11 @@ export default {
   version: '1.0.0',
   orientation: 'portrait',
   userInterfaceStyle: 'light',
-  ios: { bundleIdentifier: 'com.wayfarertravel.app', supportsTablet: true },
+  ios: {
+    bundleIdentifier: 'com.wayfarertravel.app', supportsTablet: true,
+    // The app only uses standard HTTPS, which is exempt from export compliance; skips the question on each upload.
+    config: { usesNonExemptEncryption: false },
+  },
   android: { package: 'com.wayfarertravel.app' },
   icon: './assets/icon.png',
   plugins: [
@@ -19,5 +23,6 @@ export default {
   extra: {
     androidMapEnabled: Boolean(process.env.ANDROID_MAPS_KEY),
     iosGoogleMapEnabled: Boolean(process.env.IOS_MAPS_KEY),
+    eas: { projectId: 'a3e90b29-5648-456a-9f78-073b3b942376' },
   },
 };
