@@ -144,7 +144,7 @@ async function googleRaw(path, fields, body) {
   if (!response.ok) {
     if (response.status === 404) throw fail(404, 'This place is no longer available.');
     console.warn('Places response:', response.status);
-    throw fail(502, 'The Places service is temporarily unavailable.');
+    throw Object.assign(fail(502, 'The Places service is temporarily unavailable.'), { googleStatus: response.status });
   }
   return response.json();
 }
@@ -180,6 +180,259 @@ async function read(req) {
   }
 }
 
+// ---- Restaurants ----
+// One field mask for every restaurant search. Rating, hours, price, phone and website are Enterprise fields;
+// dine-in, takeout, delivery, reservations and "serves" flags are Enterprise + Atmosphere. A request is billed
+// once at the highest tier in its mask, so these card fields cost one SKU per request, not one per field.
+const restaurantFields = basic + ',photos,primaryType,primaryTypeDisplayName,types,businessStatus,rating,userRatingCount,' +
+  'priceLevel,priceRange,currentOpeningHours,regularOpeningHours,utcOffsetMinutes,nationalPhoneNumber,' +
+  'internationalPhoneNumber,websiteUri,dineIn,takeout,delivery,reservable,servesBreakfast,servesBrunch,' +
+  'servesLunch,servesDinner,servesVegetarianFood';
+// The details page adds Google reviews, the editorial summary and Google Maps links (same tier).
+const restaurantDetailFields = restaurantFields + ',reviews,editorialSummary,googleMapsLinks';
+/** Every kind of place that serves food or drink and is listed in Discover by default. */
+const foodTypes = [
+  'restaurant', 'fast_food_restaurant', 'cafe', 'coffee_shop', 'bakery', 'bar', 'pub', 'meal_takeaway',
+  'fine_dining_restaurant', 'diner', 'sandwich_shop', 'pizza_restaurant', 'food_court', 'deli',
+];
+/** Text Search groups for the default search; each one is run over every area of the grid. */
+const defaultGroups = [
+  { text: 'restaurants', type: 'restaurant' },
+  { text: 'fast food', type: 'fast_food_restaurant' },
+  { text: 'cafes', type: 'cafe' },
+  { text: 'coffee shops', type: 'coffee_shop' },
+  { text: 'bakeries', type: 'bakery' },
+  { text: 'bars', type: 'bar' },
+  { text: 'fine dining', type: 'fine_dining_restaurant' },
+  // Google has no dedicated food truck type, so this one is a plain text search.
+  { text: 'food trucks' },
+];
+/**
+ * Cuisines. `type` is the Google place type used for exact filtering; cuisines without one (Haitian) use
+ * Google's text search for "<label> restaurant", so results are the places Google itself matches.
+ */
+const cuisines = {
+  haitian: { label: 'Haitian' }, caribbean: { label: 'Caribbean', type: 'caribbean_restaurant' },
+  american: { label: 'American', type: 'american_restaurant' }, italian: { label: 'Italian', type: 'italian_restaurant' },
+  mexican: { label: 'Mexican', type: 'mexican_restaurant' }, chinese: { label: 'Chinese', type: 'chinese_restaurant' },
+  japanese: { label: 'Japanese', type: 'japanese_restaurant' }, french: { label: 'French', type: 'french_restaurant' },
+  indian: { label: 'Indian', type: 'indian_restaurant' }, thai: { label: 'Thai', type: 'thai_restaurant' },
+  korean: { label: 'Korean', type: 'korean_restaurant' }, vietnamese: { label: 'Vietnamese', type: 'vietnamese_restaurant' },
+  mediterranean: { label: 'Mediterranean', type: 'mediterranean_restaurant' }, greek: { label: 'Greek', type: 'greek_restaurant' },
+  middle_eastern: { label: 'Middle Eastern', type: 'middle_eastern_restaurant' }, spanish: { label: 'Spanish', type: 'spanish_restaurant' },
+  african: { label: 'African', type: 'african_restaurant' }, brazilian: { label: 'Brazilian', type: 'brazilian_restaurant' },
+  pizza: { label: 'Pizza', type: 'pizza_restaurant' }, seafood: { label: 'Seafood', type: 'seafood_restaurant' },
+  sushi: { label: 'Sushi', type: 'sushi_restaurant' }, steak: { label: 'Steakhouse', type: 'steak_house' },
+  barbecue: { label: 'Barbecue', type: 'barbecue_restaurant' }, burgers: { label: 'Burgers', type: 'hamburger_restaurant' },
+};
+/** Diets Google lists as a place type; halal has none, so it uses text search. */
+const diets = {
+  vegetarian: { label: 'vegetarian', type: 'vegetarian_restaurant' },
+  vegan: { label: 'vegan', type: 'vegan_restaurant' },
+  halal: { label: 'halal' },
+};
+const radiusMiles = [1, 5, 10, 25, 50];
+// Grid size per radius. Text Search returns at most 60 places per query and area, so a wider radius
+// is split into more areas; areas entirely outside the circle are skipped.
+const gridSize = { 1: 1, 5: 3, 10: 5, 25: 7, 50: 9 };
+const MILE_KM = 1.609344;
+
+/** Areas covering a circle, nearest to the center first. */
+function grid(center, miles) {
+  const n = gridSize[miles];
+  const radiusKm = miles * MILE_KM;
+  const tileKm = radiusKm * 2 / n;
+  const half = (n - 1) / 2;
+  const cells = [];
+  for (let row = -half; row <= half; row++) {
+    for (let col = -half; col <= half; col++) {
+      // Distance from the center to the nearest point of the cell, in tiles.
+      const dx = Math.max(0, Math.abs(col) - 0.5), dy = Math.max(0, Math.abs(row) - 0.5);
+      if (Math.hypot(dx, dy) * tileKm > radiusKm) continue;
+      cells.push({ row, col, order: row * row + col * col });
+    }
+  }
+  cells.sort((a, b) => a.order - b.order);
+  const latStep = tileKm / 111.32;
+  const lngStep = tileKm / (111.32 * Math.max(0.2, Math.cos(center.latitude * Math.PI / 180)));
+  return cells.map(({ row, col }) => {
+    const lat = center.latitude + row * latStep, lng = center.longitude + col * lngStep;
+    return {
+      low: { latitude: clampLat(lat - latStep / 2), longitude: wrap(lng - lngStep / 2) },
+      high: { latitude: clampLat(lat + latStep / 2), longitude: wrap(lng + lngStep / 2) },
+    };
+  });
+}
+
+/**
+ * The full list of searches for one restaurant query. The server keeps no state: each request rebuilds this
+ * list from the same input, and the cursor says which search (and which Google page of it) comes next.
+ * Nearby Search (up to 20 places) gives a quick first answer; Text Search then walks every area and group,
+ * up to 3 pages of 20 each, so results are not limited to the first 20 or 60.
+ */
+function restaurantPlan(input) {
+  const center = location(input.point);
+  const miles = input.radius;
+  if (!radiusMiles.includes(miles)) throw fail(400, 'Choose a search radius.');
+  const cuisine = input.cuisine === undefined ? undefined : cuisines[input.cuisine];
+  if (input.cuisine !== undefined && (typeof input.cuisine !== 'string' || !Object.hasOwn(cuisines, input.cuisine))) throw fail(400, 'Choose a cuisine.');
+  const diet = input.diet === undefined ? undefined : diets[input.diet];
+  if (input.diet !== undefined && (typeof input.diet !== 'string' || !Object.hasOwn(diets, input.diet))) throw fail(400, 'Choose a diet.');
+  let query;
+  if (input.query !== undefined) {
+    if (typeof input.query !== 'string' || input.query.length > 80) throw fail(400, 'Enter a shorter search.');
+    query = input.query.trim().replace(/\s+/g, ' ') || undefined;
+  }
+  const radiusM = Math.min(50000, miles * MILE_KM * 1000);
+  const circle = { circle: { center, radius: radiusM } };
+  const nearby = [];
+  let groups;
+  if (!cuisine && !diet && !query) {
+    nearby.push({ nearby: foodTypes, rank: 'DISTANCE' }, { nearby: foodTypes, rank: 'POPULARITY' });
+    groups = defaultGroups;
+  } else {
+    // A single type is exact; anything combined (e.g. "halal Mexican" or a typed dish) uses Google's text matching.
+    const exactType = !query && (cuisine && !diet ? cuisine.type : !cuisine && diet ? diet.type : undefined);
+    const words = [diet?.label, cuisine?.label, query ?? 'restaurant'].filter(Boolean).join(' ');
+    const text = query ? words : words.replace(/ restaurant$/, '') + ' restaurant';
+    if (exactType) nearby.push({ nearby: [exactType], rank: 'DISTANCE' }, { nearby: [exactType], rank: 'POPULARITY' });
+    groups = [exactType ? { text, type: exactType } : { text }];
+  }
+  const areas = grid(center, miles);
+  const tasks = [...nearby];
+  for (const area of areas) for (const group of groups) tasks.push({ area, group });
+  return { tasks, circle };
+}
+
+function cleanRestaurant(p) {
+  const money = (m) => m && Number.isFinite(Number(m.units)) ? Number(m.units) + (m.nanos ?? 0) / 1e9 : undefined;
+  const start = money(p.priceRange?.startPrice), end = money(p.priceRange?.endPrice);
+  const priceLevels = { PRICE_LEVEL_FREE: 0, PRICE_LEVEL_INEXPENSIVE: 1, PRICE_LEVEL_MODERATE: 2, PRICE_LEVEL_EXPENSIVE: 3, PRICE_LEVEL_VERY_EXPENSIVE: 4 };
+  const https = (uri) => typeof uri === 'string' && uri.startsWith('https://') ? uri : undefined;
+  return {
+    ...clean(p),
+    // Today's hours including holiday changes, when Google has them; otherwise the regular week.
+    hours: p.currentOpeningHours?.weekdayDescriptions ?? p.regularOpeningHours?.weekdayDescriptions,
+    opens: p.currentOpeningHours?.nextOpenTime,
+    cuisine: p.primaryTypeDisplayName?.text, primaryType: p.primaryType,
+    types: Array.isArray(p.types) ? p.types.slice(0, 20) : undefined,
+    price: priceLevels[p.priceLevel],
+    priceRange: start !== undefined ? { currency: p.priceRange.startPrice.currencyCode, low: start, high: end } : undefined,
+    phone: p.nationalPhoneNumber, intlPhone: p.internationalPhoneNumber,
+    dineIn: p.dineIn, takeout: p.takeout, delivery: p.delivery, reservable: p.reservable,
+    serves: {
+      breakfast: p.servesBreakfast, brunch: p.servesBrunch, lunch: p.servesLunch, dinner: p.servesDinner,
+      vegetarian: p.servesVegetarianFood,
+    },
+    summary: p.editorialSummary?.text,
+    links: p.googleMapsLinks ? {
+      directions: https(p.googleMapsLinks.directionsUri), reviews: https(p.googleMapsLinks.reviewsUri),
+      photos: https(p.googleMapsLinks.photosUri), place: https(p.googleMapsLinks.placeUri),
+    } : undefined,
+    // Up to 5 reviews, as Google returns them, with the author attribution Google requires.
+    // `reviews` (from clean) is the review count; the written reviews go in `reviewList`.
+    reviewList: Array.isArray(p.reviews) ? p.reviews.slice(0, 5).map(r => ({
+      rating: r.rating, text: r.text?.text ?? r.originalText?.text, when: r.relativePublishTimeDescription,
+      published: r.publishTime, author: r.authorAttribution?.displayName, authorUri: https(r.authorAttribution?.uri),
+      authorPhoto: https(r.authorAttribution?.photoUri), link: https(r.googleMapsUri),
+    })).filter(r => r.author) : undefined,
+  };
+}
+
+async function restaurantPage(input) {
+  const { tasks, circle } = restaurantPlan(input);
+  const cursor = input.cursor ?? { task: 0 };
+  if (!cursor || typeof cursor !== 'object' || !Number.isInteger(cursor.task) || cursor.task < 0 || cursor.task >= tasks.length) {
+    throw fail(400, 'Invalid page.');
+  }
+  const token = cursor.pageToken;
+  if (token !== undefined && (typeof token !== 'string' || !token || token.length > 2000)) throw fail(400, 'Invalid page.');
+  const task = tasks[cursor.task];
+  let result;
+  if (task.nearby) {
+    result = await googleRaw(':searchNearby', mask(restaurantFields), {
+      includedTypes: task.nearby, maxResultCount: 20, rankPreference: task.rank, locationRestriction: circle,
+    });
+  } else {
+    const body = {
+      textQuery: task.group.text, pageSize: 20, locationRestriction: { rectangle: task.area },
+      ...(task.group.type ? { includedType: task.group.type, strictTypeFiltering: true } : {}),
+      ...(token ? { pageToken: token } : {}),
+    };
+    try {
+      result = await googleRaw(':searchText', mask(restaurantFields) + ',nextPageToken', body);
+    } catch (error) {
+      // A type Google doesn't accept in this region: fall back to its text matching instead of failing.
+      if (error.googleStatus !== 400 || !body.includedType) throw error;
+      delete body.includedType; delete body.strictTypeFiltering;
+      result = await googleRaw(':searchText', mask(restaurantFields) + ',nextPageToken', body);
+    }
+  }
+  const places = (result.places ?? []).filter(p => p.location && p.businessStatus !== 'CLOSED_PERMANENTLY').map(cleanRestaurant);
+  const next = result.nextPageToken ? { task: cursor.task, pageToken: result.nextPageToken } :
+    cursor.task + 1 < tasks.length ? { task: cursor.task + 1 } : null;
+  return { places, next, done: cursor.task + 1, total: tasks.length };
+}
+
+// ---- Travel times (Routes API, computeRouteMatrix) ----
+const routesPerClient = Number(process.env.RATE_LIMIT_ROUTES_PER_CLIENT || 30);
+const routesPerProcess = Number(process.env.RATE_LIMIT_ROUTES_TOTAL || 150);
+const routeLimit = limiter(routesPerClient, routesPerProcess);
+// Walking times are only asked for within this straight-line distance; farther places show driving only.
+const WALK_LIMIT_KM = 5;
+// When Google says the Routes API isn't enabled for the key, stop asking for a while.
+let routesOffUntil = 0;
+async function matrix(origin, points, mode) {
+  const waypoint = (p) => ({ waypoint: { location: { latLng: p } } });
+  const response = await fetch('https://routes.googleapis.com/distanceMatrix/v2:computeRouteMatrix', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': 'originIndex,destinationIndex,duration,distanceMeters,condition' },
+    body: JSON.stringify({
+      origins: [waypoint(origin)], destinations: points.map(waypoint), travelMode: mode,
+      ...(mode === 'DRIVE' ? { routingPreference: 'TRAFFIC_UNAWARE' } : {}),
+    }),
+    signal: AbortSignal.timeout(9000),
+  });
+  if (response.status === 403) {
+    routesOffUntil = Date.now() + 10 * 60000;
+    console.warn('Routes API refused the key (enable Routes API for it to show travel times).');
+    return null;
+  }
+  if (!response.ok) {
+    console.warn('Routes response:', response.status);
+    throw fail(502, 'Travel times are temporarily unavailable.');
+  }
+  const elements = await response.json();
+  return Array.isArray(elements) ? elements : [];
+}
+async function travelTimes(input) {
+  if (!key) throw fail(503, 'Live Places is not configured.');
+  const origin = location(input.origin);
+  if (!Array.isArray(input.places) || !input.places.length || input.places.length > 25) throw fail(400, 'Invalid request.');
+  const places = input.places.map(p => {
+    if (typeof p?.id !== 'string' || p.id.length > 250) throw fail(400, 'Invalid request.');
+    return { id: p.id, point: location(p.point) };
+  });
+  if (Date.now() < routesOffUntil) return { available: false, times: {} };
+  const walkable = places.filter(p => distanceKm(origin, p.point) <= WALK_LIMIT_KM);
+  const [drive, walk] = await Promise.all([
+    matrix(origin, places.map(p => p.point), 'DRIVE'),
+    walkable.length ? matrix(origin, walkable.map(p => p.point), 'WALK') : [],
+  ]);
+  if (drive === null) return { available: false, times: {} };
+  const seconds = (d) => typeof d === 'string' && /^\d+(\.\d+)?s$/.test(d) ? Math.round(parseFloat(d)) : undefined;
+  const times = {};
+  for (const el of drive) {
+    const place = places[el.destinationIndex ?? 0];
+    if (place && el.condition === 'ROUTE_EXISTS') times[place.id] = { drive: seconds(el.duration), driveMeters: el.distanceMeters };
+  }
+  for (const el of walk ?? []) {
+    const place = walkable[el.destinationIndex ?? 0];
+    if (place && el.condition === 'ROUTE_EXISTS') times[place.id] = { ...times[place.id], walk: seconds(el.duration) };
+  }
+  return { available: true, times };
+}
+
 async function handle(req) {
   const path = new URL(req.url, 'http://localhost').pathname;
   if (path === '/health' && req.method === 'GET') return { configured: Boolean(key) };
@@ -189,7 +442,19 @@ async function handle(req) {
     const width = Number(new URL(req.url, 'http://localhost').searchParams.get('w')) || 800;
     return photoRedirect(photo[1], width);
   }
+  if (path === '/routes' && req.method === 'POST') {
+    if (!routeLimit(clientAddress(req))) throw fail(429, 'Too many travel time requests. Try again in a minute.');
+    return travelTimes(await read(req));
+  }
   if (!limit(clientAddress(req))) throw fail(429, 'Too many searches. Try again in a minute.');
+  const restaurant = req.method === 'GET' && /^\/restaurant\/([A-Za-z0-9_-]{1,250})$/.exec(path);
+  if (restaurant) {
+    // `?brief=1` (saved favorites) skips reviews; the details page asks for everything.
+    const brief = new URL(req.url, 'http://localhost').searchParams.get('brief') === '1';
+    const result = await googleRaw('/' + restaurant[1], brief ? restaurantFields : restaurantDetailFields);
+    if (!result.location) throw fail(404, 'This place is no longer available.');
+    return cleanRestaurant(result);
+  }
   if (req.method === 'GET' && /^\/place\/[A-Za-z0-9_-]{1,250}$/.test(path)) {
     return google('/' + path.split('/').pop(), details);
   }
@@ -225,6 +490,7 @@ async function handle(req) {
       tile + 1 < tiles.length ? { tile: tile + 1 } : null;
     return { places, next, area: tile + 1, areas: tiles.length };
   }
+  if (path === '/restaurants') return restaurantPage(input);
   if (path === '/photos/match') {
     // Finds the Google place for a built-in sample destination or place, so its photos come from that place ID.
     const center = location(input.point);

@@ -15,8 +15,9 @@ import {
 } from './src/travel';
 import { DateField } from './src/DatePicker';
 import { CoverImage, Gallery, HeroCover, LazyScrollView, PhotoCredit, PhotoViewer, useCover } from './src/photos';
+import { Dining } from './src/Dining';
 
-type Tab = 'Explore' | 'Map' | 'Itinerary' | 'Transport' | 'Stays';
+type Tab = 'Explore' | 'Dining' | 'Map' | 'Itinerary' | 'Transport' | 'Stays';
 type Icon = keyof typeof Ionicons.glyphMap;
 type Editor = { id?: string; name: string; start: string; end: string; error: string };
 type Planner = { interests: Category[]; perDay: number; loading: boolean; error: string; suggestions?: Suggestion[] };
@@ -24,7 +25,7 @@ const STORAGE_KEY = 'wayfarer-trips-v2';
 const LEGACY_KEY = 'wayfarer-itineraries-v1';
 const BACKUP_KEY = 'wayfarer-trips-v2-unreadable';
 const tabs: [Tab, Icon][] = [
-  ['Explore', 'compass-outline'], ['Map', 'map-outline'], ['Itinerary', 'calendar-outline'],
+  ['Explore', 'compass-outline'], ['Dining', 'restaurant-outline'], ['Map', 'map-outline'], ['Itinerary', 'calendar-outline'],
   ['Transport', 'train-outline'], ['Stays', 'bed-outline'],
 ];
 const categoryIcons: Record<Category, Icon> = {
@@ -141,6 +142,9 @@ const validTrip = (t: any): t is Trip => Boolean(t && typeof t.id === 'string' &
 function TravelApp() {
   const [city, setCity] = useState<Destination>(destinations[0]);
   const [tab, setTab] = useState<Tab>('Explore');
+  // Dining stays mounted after its first visit so its results and location survive tab switches.
+  const [diningOpened, setDiningOpened] = useState(false);
+  useEffect(() => { if (tab === 'Dining') setDiningOpened(true); }, [tab]);
   const [category, setCategory] = useState<Category>('Attractions');
   const [livePlaces, setLivePlaces] = useState<Place[]>();
   const [loading, setLoading] = useState(false);
@@ -484,6 +488,8 @@ function TravelApp() {
   const googleOnIos = Platform.OS === 'ios' && !expoGo && Constants.expoConfig?.extra?.iosGoogleMapEnabled;
   const mapEnabled = (Platform.OS === 'ios' && ((!livePlaces && (!stay || stay.example) && city.example) || googleOnIos)) ||
     (Platform.OS === 'android' && (expoGo || Constants.expoConfig?.extra?.androidMapEnabled));
+  // Google's terms only allow Places content on a Google map: on iOS that needs the Google Maps SDK key.
+  const liveMap = Boolean(googleOnIos) || (Platform.OS === 'android' && Boolean(expoGo || Constants.expoConfig?.extra?.androidMapEnabled));
   const visibleItems = trip ? trip.stops.filter(item => item.day === day) : [];
   const demoStay: Place = { id: 'sample-stay', title: 'Sample stay near Toronto Union Station', point: { latitude: 43.644, longitude: -79.391 }, example: true };
   const filters = <>
@@ -519,7 +525,12 @@ function TravelApp() {
         <Ionicons name="chevron-down" size={14} color={green} />
       </Pressable>
     </View>
-    <LazyScrollView style={s.flex} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" key={tab}>
+    {diningOpened && <View style={[s.flex, tab !== 'Dining' && s.hidden]}>
+      <Dining active={tab === 'Dining'} city={city} stay={stay} onSetStay={() => changePicker('address')}
+        liveMap={liveMap} googleProvider={Boolean(googleOnIos)} tripTitle={trip ? tripName(trip) : 'a new trip'}
+        dayPicker={dayPicker} day={day} onAddToTrip={save} onOpenSample={setSelected} />
+    </View>}
+    {tab !== 'Dining' && <LazyScrollView style={s.flex} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" key={tab}>
       {tab === 'Explore' && <>
         <HeroCover key={city.id} place={city} style={s.heroImage}>
           <View style={s.hero}>
@@ -533,6 +544,10 @@ function TravelApp() {
         </HeroCover>
         <Text style={s.heading}>Discover {city.title}</Text>
         {filters}
+        {category === 'Food' && <Pressable accessibilityRole="button" onPress={() => setTab('Dining')} style={s.toggle}>
+          <Ionicons name="restaurant-outline" size={18} color={green} />
+          <Text style={[s.chipText, s.shrink]}>Find restaurants near you, your stay or on the map in Dining</Text>
+        </Pressable>}
         {loading && <ActivityIndicator color={green} />}
         {!!exploreError && <View style={s.card}><Text style={s.error}>{exploreError}</Text>
           <Action label="Retry search" onPress={() => setRefresh(n => n + 1)} small /></View>}
@@ -661,12 +676,12 @@ function TravelApp() {
         <Text style={s.muted}>Availability, prices, and reservations are shown on the provider’s site.</Text>
       </>}
       {liveVisible && <Text style={s.attribution}>Google Maps</Text>}
-    </LazyScrollView>
+    </LazyScrollView>}
     <View style={s.nav}>
       {tabs.map(([label, icon]) => <Pressable accessibilityRole="tab" accessibilityState={{ selected: tab === label }}
         key={label} onPress={() => setTab(label)} style={s.navItem}>
         <View style={[s.navIcon, tab === label && s.navActive]}><Ionicons name={icon} size={22} color={tab === label ? green : '#576b63'} /></View>
-        <Text style={[s.navLabel, tab === label && s.navLabelOn]}>{label}</Text>
+        <Text style={[s.navLabel, tab === label && s.navLabelOn]} numberOfLines={1}>{label}</Text>
       </Pressable>)}
     </View>
 
@@ -784,7 +799,7 @@ export default function App() {
   return <SafeAreaProvider><TravelApp /></SafeAreaProvider>;
 }
 const s = StyleSheet.create({
-  shell: { flex: 1, backgroundColor: '#f6f6ef' }, flex: { flex: 1 }, field: { gap: 5 },
+  shell: { flex: 1, backgroundColor: '#f6f6ef' }, flex: { flex: 1 }, hidden: { display: 'none' }, shrink: { flexShrink: 1 }, field: { gap: 5 },
   top: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 18, minHeight: 64, borderBottomWidth: 1, borderColor: '#e6ebe0' },
   brandIcon: { borderRadius: 13, width: 39, height: 39, backgroundColor: green, alignItems: 'center', justifyContent: 'center' },
   brand: { color: green, fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif', fontWeight: '700', fontSize: 24, flex: 1 },
@@ -822,8 +837,8 @@ const s = StyleSheet.create({
   map: { height: 330, width: '100%', borderRadius: 18 }, attribution: { color: '#5a6965', fontSize: 12, fontWeight: '700', alignSelf: 'flex-end' },
   nav: { flexDirection: 'row', backgroundColor: '#fff', borderTopWidth: 1, borderColor: '#e7ebe3', paddingVertical: 8 },
   navItem: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 3 },
-  navIcon: { paddingHorizontal: 12, paddingVertical: 4, borderRadius: 20 }, navActive: { backgroundColor: '#e4eddd' },
-  navLabel: { fontSize: 11, color: '#576b63', fontWeight: '600' }, navLabelOn: { color: green, fontWeight: '800' },
+  navIcon: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 20 }, navActive: { backgroundColor: '#e4eddd' },
+  navLabel: { fontSize: 10.5, color: '#576b63', fontWeight: '600' }, navLabelOn: { color: green, fontWeight: '800' },
   modalHeader: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 },
   label: { color: green, fontWeight: '700' }, input: { minHeight: 46, borderWidth: 1, borderColor: '#cedbd0', backgroundColor: '#fff', color: '#193a32', borderRadius: 12, paddingHorizontal: 12, fontSize: 16 },
 });

@@ -81,7 +81,7 @@ export function LazyScrollView({ onScroll, onLayout, onContentSizeChange, ...pro
   </ViewportContext.Provider>;
 }
 /** True once the view has come within about half a screen of the visible area. Outside a LazyScrollView, true at once. */
-function useInView() {
+export function useInView() {
   const ref = useRef<View>(null);
   const viewport = useContext(ViewportContext);
   const [seen, setSeen] = useState(!viewport);

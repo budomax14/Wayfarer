@@ -13,6 +13,10 @@ export default {
   icon: './assets/icon.png',
   plugins: [
     'expo-font',
+    ['expo-location', {
+      locationWhenInUsePermission: 'Wayfarer uses your location to find restaurants near you and show how far away they are.',
+      isIosBackgroundLocationEnabled: false, isAndroidBackgroundLocationEnabled: false,
+    }],
     ...((process.env.ANDROID_MAPS_KEY || process.env.IOS_MAPS_KEY) ? [
       ['react-native-maps', {
         androidGoogleMapsApiKey: process.env.ANDROID_MAPS_KEY,
