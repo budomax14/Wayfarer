@@ -20,7 +20,28 @@ Use an Expo Go version that supports SDK 55 or create a matching development bui
 3. Set `EXPO_PUBLIC_API_URL` to the server URL reachable from your phone. For development on the same Wi-Fi, use your computer's LAN IP, such as `http://192.168.1.10:8787`. Use HTTPS for production. Restart Metro after changing the app environment.
 4. For maps with embedded live pins in signed builds, enable **Maps SDK for Android** and **Maps SDK for iOS**. Set `ANDROID_MAPS_KEY` and `IOS_MAPS_KEY` at build time. Restrict the Android key to the package plus the signing SHA-1 and the iOS key to the bundle identifier. Rebuild after changing keys. External Google Maps links work without native keys.
 
-The server performs live lookups for categories, place details, addresses, and nearby transport. Closing times come from current hours when Google provides them and ratings include counts where available. Recommendations use rating, number of ratings, and current open status. Transport distance is straight-line distance. The app stores itineraries on the device and saves live Google place IDs for later retrieval. The address selected in Transport stays in the current app session and goes to the configured Places backend when searched.
+The server performs live lookups for categories, place details, addresses, and nearby transport. Closing times come from current hours when Google provides them and ratings include counts where available. Recommendations use rating, number of ratings, and current open status. Explore lists every place it finds with its rating and review count, sortable by Recommended, Highest rated, or Most reviewed. **Show more** pages through Google results across a 3 × 3 grid of 4 km squares around the destination (about 12 km across), so a busy city can return hundreds of restaurants; each tap is one Places Text Search request. Transport distance is straight-line distance. The app stores itineraries on the device and saves live Google place IDs for later retrieval. The address selected in Transport stays in the current app session and goes to the configured Places backend when searched.
+
+## Photos
+
+With a connected Places service, places and destinations show real photos from Google Places (New), matched by Google place ID:
+
+- **Covers.** The Explore hero, place rows, destination search results, stay search results, and saved trips show the place's first photo. Transit stops are listed without photos.
+- **Gallery.** A place's details page has a swipeable gallery of up to 10 photos with a page counter. Tapping a photo opens it full screen; swipe between photos, and on iOS pinch to zoom.
+- **Loading.** Covers load only when they scroll near the screen, and gallery photos one page at a time as the traveler swipes. A pulsing placeholder shows while a photo loads; a neutral tile shows when a place has no photos or a photo can't load.
+- **Sample guide.** The built-in Toronto, Niagara Falls, and New York samples have no Google place ID. With a Places service connected, the server finds the matching Google place near the sample's coordinates and shows that place's photos. Without a service, samples show the neutral tile. The app contains no bundled destination photos.
+- **Attribution.** Every photo is shown with its author credit ("Photo: name"), linked to the author's Google Maps profile, and screens with Places content show the Google Maps attribution.
+
+How photos reach the app: Google's search and details responses include photo references (`photos` is in the same billing tier as the fields already requested, so it adds no search cost). The app loads an image from `GET /photo/<reference>?w=<width>` on the Wayfarer server. The server asks Google for a short-lived image URL with `skipHttpRedirect=true` and redirects the app to it. That URL doesn't contain the API key, so the key never leaves the server.
+
+Storage: Google's terms don't allow storing Places photos or photo references beyond temporary use. Photos and references are kept in memory for the app session only (images use `expo-image` with a memory-only cache) and are never written to the device. Trips store place IDs only, which Google allows keeping. The server stores nothing.
+
+### Google Cloud setup for photos
+
+1. Use the same Google Cloud project and server key as live discovery. Place Photos is part of **Places API (New)**; there is no separate API to enable. If the key has API restrictions, **Places API (New)** must be allowed.
+2. Check the **Place Photos** line on the [Google Maps Platform pricing page](https://developers.google.com/maps/billing-and-pricing/pricing). Each displayed image is one billed request; the app asks for widths of 320 px (rows), 1200 px (hero and gallery), and 1600 px (full screen). Set a quota for Place Photos in Google Cloud Console under **APIs & Services → Places API (New) → Quotas** and keep a budget alert on the billing account.
+3. The server limits photo requests separately from searches: `RATE_LIMIT_PHOTOS_PER_CLIENT` (default 120 per minute) and `RATE_LIMIT_PHOTOS_TOTAL` (default 600 per minute per process).
+4. Restart `npm run api` after changing the server. No app rebuild is needed for photos beyond the usual `EXPO_PUBLIC_API_URL`.
 
 ## Trips
 
