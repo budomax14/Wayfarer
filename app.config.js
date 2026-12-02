@@ -5,11 +5,11 @@ export default {
   orientation: 'portrait',
   userInterfaceStyle: 'light',
   ios: {
-    bundleIdentifier: 'com.wayfarertravel.app', supportsTablet: true,
+    bundleIdentifier: 'com.robuddeus.wayfarer', supportsTablet: true,
     // The app only uses standard HTTPS, which is exempt from export compliance; skips the question on each upload.
     config: { usesNonExemptEncryption: false },
   },
-  android: { package: 'com.wayfarertravel.app' },
+  android: { package: 'com.robuddeus.wayfarer' },
   icon: './assets/icon.png',
   plugins: [
     'expo-font',
