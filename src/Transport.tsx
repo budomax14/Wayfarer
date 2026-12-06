@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Notifications from 'expo-notifications';
+import { notificationsAllowed } from './reminders';
 import MapView, { Marker, Polyline, PROVIDER_GOOGLE } from 'react-native-maps';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -52,10 +53,6 @@ const NOTIFY_KEY = 'wayfarer-disruption-notifications-v1';
 const CHECK_EVERY_MS = 5 * 60000;
 const PLAN_MODES = ['All', 'Walk', 'Cycle', 'Bus', 'Subway', 'Train', 'Tram', 'Ferry', 'Drive', 'Car rental'];
 
-Notifications.setNotificationHandler({
-  handleNotification: async () => ({ shouldShowBanner: true, shouldShowList: true, shouldPlaySound: false, shouldSetBadge: false }),
-});
-
 function openUrl(url?: string) {
   if (!url || !/^(https:\/\/|tel:)/i.test(url)) return;
   void Linking.openURL(url).catch(() => Alert.alert('Could not open link', 'Try again in a moment.'));
@@ -87,14 +84,6 @@ function useNow(ms: number, enabled: boolean) {
     return () => clearInterval(timer);
   }, [ms, enabled]);
   return now;
-}
-async function notificationsAllowed(ask: boolean) {
-  let status = await Notifications.getPermissionsAsync();
-  if (!status.granted && ask && status.canAskAgain) status = await Notifications.requestPermissionsAsync();
-  if (status.granted && Platform.OS === 'android') {
-    await Notifications.setNotificationChannelAsync('travel', { name: 'Travel alerts', importance: Notifications.AndroidImportance.HIGH });
-  }
-  return status.granted;
 }
 
 // ---- Small pieces ----

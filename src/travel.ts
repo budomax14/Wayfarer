@@ -11,7 +11,15 @@ export type Place = {
   photos?: Photo[];
 };
 export type Destination = Place & { region?: string };
-export type Saved = { id: string; day: number; example?: Place };
+/**
+ * A stop on a trip day. `depart` is when to head out to it and `leave` is when to leave it for the next stop,
+ * both "HH:MM" in the destination's local time. Each one gets a reminder on dated trips.
+ */
+export type Saved = {
+  id: string; day: number; example?: Place; depart?: string; leave?: string;
+  /** When the traveler chose to leave this stop (ms since epoch). Its leave reminder and the next stop's head-out reminder are dropped. */
+  left?: number;
+};
 /**
  * A trip to one destination. Live (Google) destinations and stops are stored by place ID only and
  * re-fetched when needed; sample destinations are stored whole in `example`.
@@ -245,7 +253,10 @@ export function removeDay(trip: Trip, day: number): Trip {
   };
 }
 export function addStop(trip: Trip, place: Place, day: number): Trip {
-  const stop: Saved = { id: place.id, day: Math.min(Math.max(1, day), tripDays(trip)), example: place.example ? place : undefined };
+  // Saving a place again (e.g. to another day) keeps the times already set for it.
+  const old = trip.stops.find(item => item.id === place.id);
+  const stop: Saved = { id: place.id, day: Math.min(Math.max(1, day), tripDays(trip)), example: place.example ? place : undefined,
+    ...(old?.depart ? { depart: old.depart } : {}), ...(old?.leave ? { leave: old.leave } : {}) };
   return { ...trip, stops: [...trip.stops.filter(item => item.id !== place.id), stop] };
 }
 export const removeStop = (trip: Trip, id: string): Trip => ({ ...trip, stops: trip.stops.filter(item => item.id !== id) });
@@ -264,7 +275,16 @@ export function reorderStop(trip: Trip, id: string, offset: number): Trip {
 export function moveStopToDay(trip: Trip, id: string, day: number): Trip {
   const stop = trip.stops.find(item => item.id === id);
   if (!stop || day < 1 || day > tripDays(trip)) return trip;
-  return { ...trip, stops: [...trip.stops.filter(item => item.id !== id), { ...stop, day }] };
+  const { left: _left, ...moved } = stop;
+  return { ...trip, stops: [...trip.stops.filter(item => item.id !== id), { ...moved, day }] };
+}
+/** Records that the traveler left a stop now, or clears it with `undefined`. */
+export function markLeft(trip: Trip, id: string, at: number | undefined): Trip {
+  return { ...trip, stops: trip.stops.map(stop => {
+    if (stop.id !== id) return stop;
+    const { left: _left, ...rest } = stop;
+    return at === undefined ? rest : { ...rest, left: at };
+  }) };
 }
 /** Converts version 1 storage (one stop list per city) to trips. */
 export function migrateV1(stored: any): { trips: Trip[]; destinationId?: string } {
@@ -341,4 +361,62 @@ export function suggestPlan(trip: Trip, candidates: Place[], perDay: number): Su
 }
 export function applySuggestions(trip: Trip, suggestions: Suggestion[]): Trip {
   return suggestions.reduce((next, { place, day }) => addStop(next, place, day), trip);
+}
+
+// ---- Stop times and reminders ----
+export const validTime = (value: string) => /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+/** "14:30" → "2:30 PM" in the device's clock style. */
+export function formatTime(value: string) {
+  if (!validTime(value)) return value;
+  const [h, m] = value.split(':').map(Number);
+  return new Date(Date.UTC(2000, 0, 1, h, m)).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' });
+}
+/** Returns an error message for a stop's times, or ''. */
+export function checkStopTimes(stop: Pick<Saved, 'depart' | 'leave'>) {
+  if (stop.depart && !validTime(stop.depart) || stop.leave && !validTime(stop.leave)) return 'Choose valid times.';
+  if (stop.depart && stop.leave && stop.leave <= stop.depart) return 'The time to leave must be after the time you head out.';
+  return '';
+}
+/**
+ * The moment a local "HH:MM" on a calendar date happens. With a UTC offset in minutes (the destination's),
+ * the time is read in that zone; without one, in the device's time zone.
+ */
+export function momentOf(date: string, time: string, offset?: number) {
+  const [y, mo, d] = date.split('-').map(Number);
+  const [h, m] = time.split(':').map(Number);
+  return offset === undefined ? new Date(y, mo - 1, d, h, m).getTime() : Date.UTC(y, mo - 1, d, h, m) - offset * 60000;
+}
+export type TripReminder = { key: string; at: number; title: string; body: string; tripId: string };
+/**
+ * Every reminder a trip needs: one when it is time to head out to a stop, and one when it is time to leave it
+ * for the next stop that day. Only dated trips have reminders; past times are skipped.
+ * `name` gives a stop's display name; `offset` the destination's UTC offset in minutes, when known.
+ */
+export function tripReminders(trip: Trip, tripName: string, name: (stop: Saved) => string | undefined,
+  offset: number | undefined, now = Date.now()): TripReminder[] {
+  if (!trip.start) return [];
+  const result: TripReminder[] = [];
+  for (let day = 1; day <= tripDays(trip); day++) {
+    const date = addDays(trip.start, day - 1);
+    const list = trip.stops.filter(stop => stop.day === day);
+    list.forEach((stop, i) => {
+      const here = name(stop) ?? 'your next stop';
+      const next = list[i + 1];
+      const nextName = next ? name(next) ?? 'your next stop' : undefined;
+      // Leaving a stop early replaces its leave reminder and the next stop's head-out reminder.
+      const leftBefore = i > 0 && list[i - 1].left !== undefined;
+      if (stop.depart && validTime(stop.depart) && !leftBefore) result.push({
+        key: trip.id + ':' + stop.id + ':depart', tripId: trip.id, at: momentOf(date, stop.depart, offset),
+        title: 'Time to head out to ' + here,
+        body: tripName + ' · Day ' + day + (stop.leave ? '. You planned to leave at ' + formatTime(stop.leave) + '.' : '.'),
+      });
+      if (stop.leave && validTime(stop.leave) && stop.left === undefined) result.push({
+        key: trip.id + ':' + stop.id + ':leave', tripId: trip.id, at: momentOf(date, stop.leave, offset),
+        title: nextName ? 'Time to leave for ' + nextName : 'Time to leave ' + here,
+        body: tripName + ' · Day ' + day + (nextName ? '. Wrap up at ' + here + (next!.depart ? ' and head out by ' + formatTime(next!.depart) : '') + '.' :
+          '. That was the last planned stop of the day.'),
+      });
+    });
+  }
+  return result.filter(r => r.at > now).sort((a, b) => a.at - b.at);
 }

@@ -12,15 +12,22 @@ import {
   addDay, addDays, addStop, apiUrl, applySuggestions, suggestPlan, Suggestion, categories, Category, checkTripDates, closing, dayLabel, Destination, destinations,
   distance, examples, ExplorePage, lodgingUrl, mergePlaces, PageCursor, Sort, sortPlaces, sorts, mapPlace, mapSearch, migrateV1, moveStopToDay, newId, Place, reason, recommended,
   removeDay, removeStop, reorderStop, request, todayString, Trip, tripDates, tripDays, withDates,
+  Saved, checkStopTimes, formatTime, tripReminders, TripReminder,
 } from './src/travel';
-import { DateField } from './src/DatePicker';
+import { DateField, TimeField } from './src/DatePicker';
+import { notificationsAllowed, syncTripReminders } from './src/reminders';
+import { StopSheet } from './src/StopSheet';
 import { CoverImage, Gallery, HeroCover, LazyScrollView, PhotoCredit, PhotoViewer, useCover } from './src/photos';
 import { Dining } from './src/Dining';
 import { Transport } from './src/Transport';
 
 type Tab = 'Explore' | 'Dining' | 'Map' | 'Itinerary' | 'Transport' | 'Stays';
 type Icon = keyof typeof Ionicons.glyphMap;
-type Editor = { id?: string; name: string; start: string; end: string; error: string };
+/** The trip form. `stops` is a draft of the trip's places and their times, saved with the trip. */
+type Editor = {
+  id?: string; name: string; start: string; end: string; error: string; stops: Saved[];
+  query: string; results?: Place[]; searching: boolean; searchError: string;
+};
 type Planner = { interests: Category[]; perDay: number; loading: boolean; error: string; suggestions?: Suggestion[] };
 const STORAGE_KEY = 'wayfarer-trips-v2';
 const LEGACY_KEY = 'wayfarer-itineraries-v1';
@@ -97,10 +104,10 @@ function Stepper({ label, value, min, max, onChange }: {
 }
 /** A tappable place with its cover photo. `photo={false}` shows an icon instead (used for transit stops). */
 function PlaceRow({ place, icon = 'location-outline', note, detail, onPress, photo = true }: {
-  place: Place; icon?: Icon; note?: string; detail?: string; onPress: () => void; photo?: boolean;
+  place: Place; icon?: Icon; note?: string; detail?: string; onPress?: () => void; photo?: boolean;
 }) {
   const cover = useCover(place, photo);
-  return <Pressable accessibilityRole="button" style={s.row} onPress={onPress}>
+  return <Pressable accessibilityRole={onPress ? 'button' : undefined} disabled={!onPress} style={s.row} onPress={onPress}>
     {photo ? <View ref={cover.ref} collapsable={false} onLayout={cover.onLayout} style={s.thumb}>
       <CoverImage {...cover} icon={icon} label={'Photo of ' + place.title} />
     </View> : <View style={s.rowIcon}><Ionicons name={icon} color={green} size={20} /></View>}
@@ -111,7 +118,7 @@ function PlaceRow({ place, icon = 'location-outline', note, detail, onPress, pho
       {!!detail && <Text style={s.why}>{detail}</Text>}
       <PhotoCredit photo={cover.photo} />
     </View>
-    <Ionicons name="chevron-forward" size={17} color="#61736c" />
+    {!!onPress && <Ionicons name="chevron-forward" size={17} color="#61736c" />}
   </Pressable>;
 }
 /** A saved trip in "Your trips", with its destination's cover photo. */
@@ -184,6 +191,12 @@ function TravelApp() {
   const [guests, setGuests] = useState(2);
   const [storageError, setStorageError] = useState('');
   const [lodgingError, setLodgingError] = useState('');
+  // Bumped when notification permission is granted so trip reminders are scheduled straight away.
+  const [reminderTick, setReminderTick] = useState(0);
+  const reminderSignature = useRef<string | undefined>(undefined);
+  // The place on the active trip whose details are open, and how the trip's places are listed.
+  const [sheet, setSheet] = useState<string>();
+  const [listView, setListView] = useState<'By day' | 'All places'>('By day');
   // False when saved trips could not be read, so an empty list never overwrites them.
   const persist = useRef(true);
   // A live destination from the last session that is still being reloaded; saved in place of the current city until then.
@@ -202,6 +215,8 @@ function TravelApp() {
   const cityLabel = [city.title, city.region || (city.address !== city.title ? city.address : '')].filter(Boolean).join(', ');
   const destinationOf = (t: Trip): Destination | undefined => t.example ?? (t.destinationId === city.id ? city : cache[t.destinationId]);
   const tripName = (t: Trip) => t.name.trim() || 'Trip to ' + (destinationOf(t)?.title ?? 'your destination');
+  /** The destination's UTC offset in minutes, from the destination or any of the trip's places, when Google gave one. */
+  const tripOffset = (t: Trip) => destinationOf(t)?.offset ?? t.stops.map(stop => cache[stop.id]?.offset).find(o => o !== undefined);
   const liveVisible = Boolean(livePlaces || selected && !selected.example || options?.some(p => !p.example) ||
     stay && !stay.example || (!city.example) || tab === 'Itinerary' && (trip?.stops.some(item => !item.example) || trips.some(t => !t.example)));
 
@@ -328,6 +343,62 @@ function TravelApp() {
     return () => controller.abort();
   }, [tab, city.id, trip, trips, cache, missing]);
 
+  // Place search in the trip form: live places in the destination, or the sample guide without a Places service.
+  const editorQuery = editor ? editor.query.trim() : undefined;
+  useEffect(() => {
+    if (editorQuery === undefined || !apiUrl || editorQuery.length < 3) return;
+    const controller = new AbortController();
+    setEditor(old => old && { ...old, searching: true, searchError: '' });
+    const timer = setTimeout(() => {
+      request<Place[]>('/address', { query: editorQuery + ', ' + cityLabel }, controller.signal)
+        .then(results => { if (!controller.signal.aborted) setEditor(old => old && { ...old, results, searching: false }); })
+        .catch(error => { if (!controller.signal.aborted) setEditor(old => old && { ...old, searchError: error.message, searching: false }); });
+    }, 450);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [editorQuery, cityLabel]);
+
+  // Keep scheduled reminders in step with every trip's stop times (head out, and leave for the next stop).
+  useEffect(() => {
+    if (!hydrated) return;
+    const timedStops = trips.filter(t => t.start).flatMap(t => t.stops.filter(stop => stop.depart || stop.leave));
+    // Load names of live stops first so reminders don't go out as "your next stop".
+    const unnamed = [...new Set(timedStops.filter(stop => !stop.example && !cache[stop.id] && !missing.includes(stop.id)).map(stop => stop.id))];
+    const controller = new AbortController();
+    if (unnamed.length && apiUrl) {
+      const batch = unnamed.slice(0, 8);
+      void Promise.allSettled(batch.map(id => request<Place>('/place/' + encodeURIComponent(id), undefined, controller.signal)))
+        .then(results => {
+          if (controller.signal.aborted) return;
+          const loaded: Record<string, Place> = {};
+          const failed: string[] = [];
+          results.forEach((result, i) => { if (result.status === 'fulfilled') loaded[batch[i]] = result.value; else failed.push(batch[i]); });
+          if (Object.keys(loaded).length) setCache(old => ({ ...old, ...loaded }));
+          if (failed.length) setMissing(old => [...old, ...failed]);
+        });
+      return () => controller.abort();
+    }
+    const wanted: TripReminder[] = trips.flatMap(t =>
+      tripReminders(t, tripName(t), stop => stop.example?.title ?? cache[stop.id]?.title, tripOffset(t))).sort((a, b) => a.at - b.at);
+    const signature = JSON.stringify(wanted) + '|' + reminderTick;
+    if (signature === reminderSignature.current) return;
+    const timer = setTimeout(() => {
+      syncTripReminders(wanted).then(() => { reminderSignature.current = signature; })
+        .catch(() => setStorageError('Trip reminders could not be scheduled on this device.'));
+    }, 600);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [hydrated, trips, cache, missing, city.id, reminderTick]);
+
+  // Places added from search have no hours yet; load full details when one is opened.
+  const detailed = useRef(new Set<string>());
+  useEffect(() => {
+    const place = sheet ? cache[sheet] : undefined;
+    if (!sheet || !apiUrl || !place || place.example || place.hours || detailed.current.has(sheet)) return;
+    detailed.current.add(sheet);
+    request<Place>('/place/' + encodeURIComponent(sheet))
+      .then(result => setCache(old => ({ ...old, [result.id]: result })))
+      .catch(() => { /* keep the basic details already shown */ });
+  }, [sheet, cache]);
+
   // Offer the active trip's dates as the default lodging search.
   useEffect(() => {
     if (trip?.start && trip.end && trip.start >= todayString() && trip.end > trip.start) {
@@ -405,19 +476,63 @@ function TravelApp() {
       .then(result => { setCache(old => ({ ...old, [result.id]: result })); chooseDestination(result, 'Itinerary'); })
       .catch(() => setStorageError('This trip’s destination could not be loaded. Try again.'));
   }
-  function saveEditor() {
+  function openEditor(t?: Trip) {
+    setEditor({ id: t?.id, name: t?.name ?? '', start: t?.start ?? '', end: t?.end ?? '', error: '', stops: t?.stops ?? [],
+      query: '', searching: false, searchError: '' });
+  }
+  /** Days the trip form can place stops on: the chosen dates, or the trip's current days when undated. */
+  function editorDays(e: Editor) {
+    if (e.start && e.end && !checkTripDates(e.start, e.end)) return checkDays(e.start, e.end);
+    const current = trips.find(t => t.id === e.id);
+    return current && !current.start ? tripDays(current) : 1;
+  }
+  function addDraftStop(place: Place) {
+    if (!editor) return;
+    setCache(old => ({ ...old, [place.id]: place }));
+    const last = editor.stops[editor.stops.length - 1];
+    const day = Math.min(last?.day ?? 1, editorDays(editor));
+    const draft = addStop({ ...blankTrip(), days: 30, stops: editor.stops }, place, day);
+    setEditor({ ...editor, stops: draft.stops, query: '', results: undefined, searchError: '', error: '' });
+  }
+  function changeDraftStop(id: string, change: Partial<Saved>) {
+    if (!editor) return;
+    setEditor({ ...editor, error: '', stops: editor.stops.map(stop => stop.id === id ? { ...stop, ...change } : stop) });
+  }
+  /** Moves a draft stop to another day, placing it last there. */
+  function moveDraftStop(id: string, day: number) {
+    if (!editor) return;
+    const stop = editor.stops.find(item => item.id === id);
+    if (!stop || stop.day === day) return;
+    setEditor({ ...editor, stops: [...editor.stops.filter(item => item.id !== id), { ...stop, day }] });
+  }
+  async function saveEditor() {
     if (!editor) return;
     const error = checkTripDates(editor.start, editor.end);
     if (error) { setEditor({ ...editor, error }); return; }
+    const timeError = editor.stops.map(stop => checkStopTimes(stop)).find(Boolean);
+    if (timeError) { setEditor({ ...editor, error: timeError }); return; }
     const name = editor.name.trim();
-    if (editor.id) updateTrip(editor.id, t => withDates({ ...t, name }, editor.start, editor.end));
-    else {
-      const created = withDates({ ...blankTrip(), name }, editor.start, editor.end);
-      setTrips(old => [...old, created]);
-      setActiveTripId(created.id);
+    // Times cleared in the form are dropped rather than saved as ''.
+    const stops = editor.stops.map(({ depart, leave, ...stop }): Saved => ({ ...stop, ...(depart ? { depart } : {}), ...(leave ? { leave } : {}) }));
+    let saved: Trip;
+    if (editor.id) {
+      const current = trips.find(t => t.id === editor.id)!;
+      saved = withDates({ ...current, name, stops }, editor.start, editor.end);
+      updateTrip(editor.id, () => saved);
+    } else {
+      saved = withDates({ ...blankTrip(), name, stops }, editor.start, editor.end);
+      setTrips(old => [...old, saved]);
+      setActiveTripId(saved.id);
       setPlanDay('1');
     }
     setEditor(undefined); setTab('Itinerary');
+    const timed = saved.stops.some(stop => stop.depart || stop.leave);
+    if (timed && saved.start) {
+      if (await notificationsAllowed(true)) setReminderTick(n => n + 1);
+      else Alert.alert('Reminders are off', 'Allow notifications for Wayfarer in Settings to be reminded when it’s time to head out and to leave each place.', [
+        { text: 'Not now', style: 'cancel' }, { text: 'Open Settings', onPress: () => void Linking.openSettings() },
+      ]);
+    }
   }
   function deleteTrip(id: string) {
     Alert.alert('Delete this trip?', 'Its saved stops will be removed from this device.', [
@@ -575,7 +690,7 @@ function TravelApp() {
             <Text style={s.rowTitle}>No trip yet</Text>
             <Text style={s.muted}>Create a trip with your dates, or save a place from Explore to start one.</Text>
             <View style={s.chips}>
-              <Action small label="Create trip" onPress={() => setEditor({ name: '', start: '', end: '', error: '' })} />
+              <Action small label="Create trip" onPress={() => openEditor()} />
               <Action small secondary label="Explore places" onPress={() => setTab('Explore')} />
             </View>
           </View>
@@ -585,9 +700,20 @@ function TravelApp() {
           <View style={s.tripBar}>
             <Ionicons name="calendar-outline" size={17} color={green} />
             <Text style={[s.muted, s.flex]}>{tripDates(trip)}</Text>
-            <Action small secondary label="Edit trip" onPress={() =>
-              setEditor({ id: trip.id, name: trip.name, start: trip.start ?? '', end: trip.end ?? '', error: '' })} />
+            <Action small secondary label="Edit trip" onPress={() => openEditor(trip)} />
           </View>
+          {!!trip.stops.length && <Chips values={['By day', 'All places'] as const} selected={listView} onSelect={setListView} />}
+          {listView === 'All places' && !!trip.stops.length && <>
+            <Text style={s.muted}>Your list of places to visit. Tap one for photos, hours and getting to your next stop.</Text>
+            {[...trip.stops].sort((a, b) => a.day - b.day).map(item => {
+              const place = item.example ?? cache[item.id];
+              const times = [item.depart && 'Head out ' + formatTime(item.depart), item.leave && 'Leave ' + formatTime(item.leave)].filter(Boolean).join(' · ');
+              return place ? <PlaceRow key={item.id} place={place} note={dayLabel(trip, item.day) + (times ? ' · ' + times : '')}
+                detail={closing(place) === 'Hours unavailable' ? undefined : closing(place)} onPress={() => setSheet(item.id)} /> :
+                <Text key={item.id} style={s.muted}>{missing.includes(item.id) || !apiUrl ? 'Place details unavailable' : 'Loading saved place…'}</Text>;
+            })}
+          </>}
+          {listView === 'By day' && <>
           {dayPicker}
           {!trip.start && <View style={s.chips}>
             {days < 30 && <Action small secondary label="Add a day" onPress={() => {
@@ -604,20 +730,28 @@ function TravelApp() {
           {visibleItems.map((item, index) => {
             const place = item.example ?? cache[item.id];
             return <View style={s.card} key={item.id}>
-              {place ? <PlaceRow place={place} note={summary(place)} onPress={() => setSelected(place)} /> :
+              {place ? <PlaceRow place={place} note={summary(place)} onPress={() => setSheet(item.id)} /> :
                 <Text style={s.muted}>{missing.includes(item.id) || !apiUrl ? 'Place details unavailable' : 'Loading saved place…'}</Text>}
+              {(!!item.depart || !!item.leave) && <View style={s.tripBar}>
+                <Ionicons name="alarm-outline" size={16} color={green} />
+                <Text style={[s.note, s.flex]}>{[item.depart && 'Head out ' + formatTime(item.depart),
+                  item.leave && 'Leave ' + formatTime(item.leave)].filter(Boolean).join('  ·  ')}
+                  {!trip.start ? '  ·  add trip dates for reminders' : ''}</Text>
+              </View>}
               <View style={s.chips}>
                 {!!index && <Action small secondary label="Move up" onPress={() => updateTrip(trip.id, t => reorderStop(t, item.id, -1))} />}
                 {index + 1 < visibleItems.length && <Action small secondary label="Move down" onPress={() => updateTrip(trip.id, t => reorderStop(t, item.id, 1))} />}
                 {day > 1 && <Action small secondary label={'To day ' + (day - 1)} onPress={() => updateTrip(trip.id, t => moveStopToDay(t, item.id, day - 1))} />}
                 {day < days && <Action small secondary label={'To day ' + (day + 1)} onPress={() => updateTrip(trip.id, t => moveStopToDay(t, item.id, day + 1))} />}
+                <Action small secondary label={item.depart || item.leave ? 'Change times' : 'Set times'} onPress={() => openEditor(trip)} />
                 <Action small secondary label="Remove" onPress={() => updateTrip(trip.id, t => removeStop(t, item.id))} />
               </View>
             </View>;
           })}
+          </>}
           <View style={s.chips}>
             <Action small label="Suggest a plan" onPress={() => setPlanner({ interests: [category], perDay: 3, loading: false, error: '' })} />
-            <Action small secondary label="New trip" onPress={() => setEditor({ name: '', start: '', end: '', error: '' })} />
+            <Action small secondary label="New trip" onPress={() => openEditor()} />
           </View>
         </>}
         {hydrated && trips.length > (trip ? 1 : 0) && <>
@@ -737,6 +871,19 @@ function TravelApp() {
         </ScrollView>}
       </ModalScreen>
     </Modal>
+    <Modal visible={Boolean(sheet && trip?.stops.some(item => item.id === sheet))} animationType="slide" onRequestClose={() => setSheet(undefined)}>
+      <ModalScreen>
+        {(() => {
+          const stop = trip?.stops.find(item => item.id === sheet);
+          if (!trip || !stop) return null;
+          const sameDay = trip.stops.filter(item => item.day === stop.day);
+          const next = sameDay[sameDay.indexOf(stop) + 1];
+          return <StopSheet trip={trip} stop={stop} place={stop.example ?? cache[stop.id]} next={next}
+            nextPlace={next && (next.example ?? cache[next.id])} offset={tripOffset(trip)} summary={summary}
+            onUpdate={change => updateTrip(trip.id, change)} onClose={() => setSheet(undefined)} />;
+        })()}
+      </ModalScreen>
+    </Modal>
     <Modal visible={Boolean(editor)} animationType="slide" onRequestClose={() => setEditor(undefined)}>
       <ModalScreen>
         {editor && <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.content}>
@@ -752,8 +899,61 @@ function TravelApp() {
           {!!editor.id && trip?.id === editor.id && !!editor.start && !!editor.end &&
             trip.stops.some(item => item.day > checkDays(editor.start, editor.end)) &&
             <Text style={s.note}>Stops on days past the new end date will move to the last day.</Text>}
+          <Text style={s.subheading}>Places to visit</Text>
+          <Text style={s.muted}>Add the places you want to see. Set when to head out to each one and when to leave for the next,
+            and Wayfarer will remind you at each time{editor.start ? '' : ' once the trip has dates'}.</Text>
+          {(() => {
+            const count = editorDays(editor);
+            // Sorting is stable, so stops keep their order within each day.
+            const visible = [...editor.stops].sort((a, b) => a.day - b.day);
+            return visible.map(stop => {
+              const place = stop.example ?? cache[stop.id];
+              const sameDay = visible.filter(item => item.day === stop.day);
+              const next = sameDay[sameDay.indexOf(stop) + 1];
+              const nextName = next && (next.example ?? cache[next.id])?.title;
+              const problem = checkStopTimes(stop);
+              return <View key={stop.id} style={s.card}>
+                <View style={s.tripBar}>
+                  <View style={s.flex}>{place ? <PlaceRow place={place} note={summary(place)} /> :
+                    <Text style={s.rowTitle}>Saved place</Text>}</View>
+                  <Pressable accessibilityRole="button" accessibilityLabel={'Remove ' + (place?.title ?? 'place')}
+                    onPress={() => setEditor({ ...editor, stops: editor.stops.filter(item => item.id !== stop.id) })}>
+                    <Ionicons name="close-circle-outline" size={24} color="#61736c" />
+                  </Pressable>
+                </View>
+                {count > 1 && <Chips values={Array.from({ length: count }, (_, i) => 'Day ' + (i + 1))} selected={'Day ' + Math.min(stop.day, count)}
+                  onSelect={value => moveDraftStop(stop.id, Number(value.slice(4)))} />}
+                <TimeField label="Best time to head out" value={stop.depart ?? ''} onChange={depart => changeDraftStop(stop.id, { depart })} />
+                <TimeField label={nextName ? 'Time to leave for ' + nextName : 'Time to leave for the next destination'}
+                  value={stop.leave ?? ''} onChange={leave => changeDraftStop(stop.id, { leave })} />
+                {!!problem && <Text style={s.error}>{problem}</Text>}
+              </View>;
+            });
+          })()}
+          <Field label="Add a place" placeholder={apiUrl ? 'Search places in ' + city.title : 'Filter sample places'} value={editor.query}
+            change={query => setEditor({ ...editor, query, results: undefined, searchError: '', searching: false })} />
+          {editor.searching && <ActivityIndicator color={green} />}
+          {!!editor.searchError && <Text style={s.error}>{editor.searchError}</Text>}
+          {(() => {
+            const taken = new Set(editor.stops.map(stop => stop.id));
+            const q = editor.query.trim().toLowerCase();
+            const options = apiUrl ? (q.length >= 3 ? editor.results ?? [] : recommended(livePlaces ?? []).slice(0, 5)) :
+              categories.flatMap(c => examples(city.id, c)).filter(p => !q || p.title.toLowerCase().includes(q));
+            const shown = options.filter(p => !taken.has(p.id));
+            return <>
+              {apiUrl && q.length >= 3 && editor.results?.length === 0 && <Text style={s.muted}>No matches found. Try a more specific search.</Text>}
+              {!!shown.length && <Text style={s.label}>{q ? 'Matches' : apiUrl ? 'Suggested places' : 'Sample places'}</Text>}
+              {shown.map(place => <Pressable key={place.id} accessibilityRole="button" accessibilityLabel={'Add ' + place.title}
+                onPress={() => addDraftStop(place)} style={s.row}>
+                <View style={s.rowIcon}><Ionicons name="add" size={20} color={green} /></View>
+                <View style={s.flex}><Text style={s.rowTitle}>{place.title}</Text>
+                  {!!place.address && <Text style={s.muted} numberOfLines={1}>{place.address}</Text>}</View>
+              </Pressable>)}
+              {apiUrl && shown.some(p => !p.example) && <Text style={s.attribution}>Google Maps</Text>}
+            </>;
+          })()}
           {!!editor.error && <Text style={s.error}>{editor.error}</Text>}
-          <Action label={editor.id ? 'Save changes' : 'Create trip'} onPress={saveEditor} />
+          <Action label={editor.id ? 'Save changes' : 'Create trip'} onPress={() => void saveEditor()} />
           {!!editor.id && <Action secondary label="Delete trip" onPress={() => deleteTrip(editor.id!)} />}
         </ScrollView>}
       </ModalScreen>

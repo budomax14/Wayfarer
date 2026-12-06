@@ -102,6 +102,8 @@ Travelers can keep several trips, including more than one to the same city. A tr
 
 **Open now** in Explore and Map shows only places Google reports as open at the moment. Sample places have no hours, so the filter turns on with live search.
 
+When creating or editing a trip, travelers can add the places they want to visit, put each on a day, and set the best time to head out to it and the time to leave for the next destination. On a dated trip, each time gets a local notification at that moment ("Time to head out to …", "Time to leave for …"). Times are read in the destination's time zone when Google provides its UTC offset (live places), otherwise in the phone's time zone. Reminders are rescheduled whenever a trip changes and removed when it is deleted. Up to 50 are scheduled at once, soonest first, because iOS limits pending notifications; later ones are added as the app is reopened. Undated trips keep the times but have no reminders until dates are set. In the Itinerary, **All places** lists the trip's places with photos; tapping a place shows its photos, address, hours, the day and times planned for it, and route options (walking, transit, driving, cycling) to the next place that day, with one suggested. On the day of the visit, **Leave early** drops that place's leave reminder and the next place's head-out reminder. Places can be moved to any day or removed from the list there.
+
 Trips are stored on the device under `wayfarer-trips-v2`. Itineraries saved by version 1 are converted on first launch, and the version 1 data stays in place as a backup.
 
 ## Lodging and rides
