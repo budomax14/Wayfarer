@@ -21,7 +21,7 @@ import { CoverImage, Gallery, LazyScrollView, PhotoCredit, PhotoViewer, useCover
 import {
   CUISINES, Diet, DIETS, directionsUrl, distanceMiles, filterRestaurants, formatDuration, formatMiles, LocalFilters, Meal,
   MEALS, mergeRestaurants, MILE_KM, openStatus, phoneLink, priceLabel, priceSymbols, Radius, RADII, radiusForRegion,
-  regionFor, Restaurant, RestaurantCursor, RestaurantPage, RestaurantSort, RESTAURANT_SORTS, sortRestaurants, todayHours,
+  photosFirst, regionFor, Restaurant, RestaurantCursor, RestaurantPage, RestaurantSort, RESTAURANT_SORTS, sortRestaurants, todayHours,
   todayIndex, TravelTime, vegetarianFriendly,
 } from './restaurants';
 
@@ -349,6 +349,8 @@ export function Dining(props: DiningProps) {
 
   const filtered = useMemo(() => origin ? filterRestaurants(results, filters, origin, radius) : [], [results, filters, origin, radius]);
   const sorted = useMemo(() => origin ? sortRestaurants(filtered, sort, origin) : [], [filtered, sort, origin]);
+  // The list shows restaurants with pictures first; the map keeps the plain order.
+  const listed = useMemo(() => photosFirst(sorted), [sorted]);
   // Keep loading until there's a screenful of matches, within the automatic budget.
   useEffect(() => {
     if (!active || loadingMore || !next || error || view === 'saved' || budget.current <= 0) return;
@@ -646,7 +648,7 @@ export function Dining(props: DiningProps) {
           {countLine}
           {loadingFirst && <ActivityIndicator color={green} style={s.spinner} />}
           {status}
-          {sorted.slice(0, visible).map(r => <RestaurantCard key={r.id} {...cardProps(r)} />)}
+          {listed.slice(0, visible).map(r => <RestaurantCard key={r.id} {...cardProps(r)} />)}
           {footer}
         </>}
         <Text style={s.attribution}>Google Maps</Text>

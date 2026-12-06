@@ -132,6 +132,9 @@ export function sortRestaurants(list: Restaurant[], sort: RestaurantSort, origin
   if (sort === 'Most reviewed') return copy.sort((a, b) => (b.reviews ?? 0) - (a.reviews ?? 0));
   return copy.sort((a, b) => distance(origin, a.point) - distance(origin, b.point));
 }
+/** Puts places that have photos first, keeping the current order within each group. */
+export const photosFirst = (list: Restaurant[]) =>
+  [...list.filter(r => r.photos?.length), ...list.filter(r => !r.photos?.length)];
 /** Adds places not already in the list, matched by Google place ID; a newer copy replaces an older one. */
 export function mergeRestaurants(current: Restaurant[], added: Restaurant[]) {
   const index = new Map(current.map((r, i) => [r.id, i]));
