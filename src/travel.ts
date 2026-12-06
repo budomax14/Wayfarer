@@ -6,10 +6,13 @@ export type Photo = { name: string; width?: number; height?: number; authors: { 
 export type Place = {
   id: string; title: string; address?: string; point: Point; rating?: number;
   reviews?: number; open?: boolean; close?: string; offset?: number; hours?: string[];
+  /** Regular opening hours from Google, local time, day 0 = Sunday. A period without `close` is open 24 hours. */
+  periods?: { open: OpenTime; close?: OpenTime }[];
   map?: string; website?: string; status?: string; example?: boolean;
   /** Live places only. Kept in memory for the session; never saved to the device. */
   photos?: Photo[];
 };
+export type OpenTime = { day: number; hour: number; minute: number };
 export type Destination = Place & { region?: string };
 /**
  * A stop on a trip day. `depart` is when to head out to it and `leave` is when to leave it for the next stop,
@@ -17,6 +20,8 @@ export type Destination = Place & { region?: string };
  */
 export type Saved = {
   id: string; day: number; example?: Place; depart?: string; leave?: string;
+  /** How long the traveler wants to spend here, in minutes. Used to work out the day's times. */
+  spend?: number;
   /** When the traveler chose to leave this stop (ms since epoch). Its leave reminder and the next stop's head-out reminder are dropped. */
   left?: number;
 };
@@ -28,6 +33,21 @@ export type Saved = {
 export type Trip = {
   id: string; name: string; destinationId: string; example?: Destination;
   start?: string; end?: string; days: number; stops: Saved[];
+  /** Optional reminder to leave home in time to reach where the trip starts. */
+  leaveHome?: LeaveHome;
+  /** Where the traveler is staying (hotel, Airbnb); each day's route starts here. */
+  stay?: PlaceRef;
+};
+/** A live place saved by ID, or a sample place saved whole. */
+export type PlaceRef = { id: string; example?: Place };
+export type HomeMode = 'Drive' | 'Transit' | 'Walk';
+export const homeModes: HomeMode[] = ['Drive', 'Transit', 'Walk'];
+/**
+ * When to leave home to arrive at `to` (an airport, station or the first place) by `date` `time`, in the phone's time zone.
+ * `minutes` is the travel time (Google's estimate, which the traveler can adjust); `buffer` is how early to arrive.
+ */
+export type LeaveHome = {
+  home?: PlaceRef; to: PlaceRef; date: string; time: string; mode: HomeMode; minutes: number; buffer: number;
 };
 export const MAX_TRIP_DAYS = 30;
 export const categories: Category[] = ['Attractions', 'Museums', 'Food', 'Outdoors'];
@@ -256,7 +276,7 @@ export function addStop(trip: Trip, place: Place, day: number): Trip {
   // Saving a place again (e.g. to another day) keeps the times already set for it.
   const old = trip.stops.find(item => item.id === place.id);
   const stop: Saved = { id: place.id, day: Math.min(Math.max(1, day), tripDays(trip)), example: place.example ? place : undefined,
-    ...(old?.depart ? { depart: old.depart } : {}), ...(old?.leave ? { leave: old.leave } : {}) };
+    ...(old?.depart ? { depart: old.depart } : {}), ...(old?.leave ? { leave: old.leave } : {}), ...(old?.spend ? { spend: old.spend } : {}) };
   return { ...trip, stops: [...trip.stops.filter(item => item.id !== place.id), stop] };
 }
 export const removeStop = (trip: Trip, id: string): Trip => ({ ...trip, stops: trip.stops.filter(item => item.id !== id) });
@@ -387,36 +407,26 @@ export function momentOf(date: string, time: string, offset?: number) {
   return offset === undefined ? new Date(y, mo - 1, d, h, m).getTime() : Date.UTC(y, mo - 1, d, h, m) - offset * 60000;
 }
 export type TripReminder = { key: string; at: number; title: string; body: string; tripId: string };
-/**
- * Every reminder a trip needs: one when it is time to head out to a stop, and one when it is time to leave it
- * for the next stop that day. Only dated trips have reminders; past times are skipped.
- * `name` gives a stop's display name; `offset` the destination's UTC offset in minutes, when known.
- */
-export function tripReminders(trip: Trip, tripName: string, name: (stop: Saved) => string | undefined,
-  offset: number | undefined, now = Date.now()): TripReminder[] {
-  if (!trip.start) return [];
-  const result: TripReminder[] = [];
-  for (let day = 1; day <= tripDays(trip); day++) {
-    const date = addDays(trip.start, day - 1);
-    const list = trip.stops.filter(stop => stop.day === day);
-    list.forEach((stop, i) => {
-      const here = name(stop) ?? 'your next stop';
-      const next = list[i + 1];
-      const nextName = next ? name(next) ?? 'your next stop' : undefined;
-      // Leaving a stop early replaces its leave reminder and the next stop's head-out reminder.
-      const leftBefore = i > 0 && list[i - 1].left !== undefined;
-      if (stop.depart && validTime(stop.depart) && !leftBefore) result.push({
-        key: trip.id + ':' + stop.id + ':depart', tripId: trip.id, at: momentOf(date, stop.depart, offset),
-        title: 'Time to head out to ' + here,
-        body: tripName + ' · Day ' + day + (stop.leave ? '. You planned to leave at ' + formatTime(stop.leave) + '.' : '.'),
-      });
-      if (stop.leave && validTime(stop.leave) && stop.left === undefined) result.push({
-        key: trip.id + ':' + stop.id + ':leave', tripId: trip.id, at: momentOf(date, stop.leave, offset),
-        title: nextName ? 'Time to leave for ' + nextName : 'Time to leave ' + here,
-        body: tripName + ' · Day ' + day + (nextName ? '. Wrap up at ' + here + (next!.depart ? ' and head out by ' + formatTime(next!.depart) : '') + '.' :
-          '. That was the last planned stop of the day.'),
-      });
-    });
-  }
-  return result.filter(r => r.at > now).sort((a, b) => a.at - b.at);
+// ---- Leaving home ----
+const modeWords: Record<HomeMode, string> = { Drive: 'by car', Transit: 'by transit', Walk: 'on foot' };
+/** The moment to leave home: the arrival time minus the travel time and the time to spare. */
+export const leaveHomeAt = (plan: LeaveHome) => momentOf(plan.date, plan.time, undefined) - (plan.minutes + plan.buffer) * 60000;
+export function checkLeaveHome(plan: Partial<LeaveHome>) {
+  if (!plan.to) return 'Choose where you’re going when you leave home.';
+  if (!plan.date || !validDate(plan.date) || !plan.time || !validTime(plan.time)) return 'Choose the date and time you need to be there.';
+  if (!plan.minutes || plan.minutes < 1) return 'Add the travel time from home.';
+  return '';
+}
+const span = (minutes: number) => minutes < 60 ? minutes + ' min' : Math.floor(minutes / 60) + ' h' + (minutes % 60 ? ' ' + (minutes % 60) + ' min' : '');
+/** The leave-home reminder for a trip, if it has one that hasn't passed. */
+export function leaveHomeReminder(trip: Trip, toName: string | undefined, now = Date.now()): TripReminder | undefined {
+  const plan = trip.leaveHome;
+  if (!plan || checkLeaveHome(plan)) return undefined;
+  const at = leaveHomeAt(plan);
+  if (at <= now) return undefined;
+  return {
+    key: trip.id + ':home', tripId: trip.id, at, title: 'Time to leave home',
+    body: 'Leave now to reach ' + (toName ?? 'your first stop') + ' by ' + formatTime(plan.time) + ' ' + modeWords[plan.mode] +
+      ' (about ' + span(plan.minutes) + (plan.buffer ? ', plus ' + span(plan.buffer) + ' to spare' : '') + ').',
+  };
 }
