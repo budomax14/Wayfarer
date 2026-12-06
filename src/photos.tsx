@@ -5,7 +5,7 @@
  * session only (expo-image `cachePolicy="memory"`, module-level maps below). Every photo is shown with its
  * author attributions, and screens that show Places content also show the "Google Maps" attribution.
  */
-import { createContext, ReactNode, useContext, useEffect, useRef, useState } from 'react';
+import { ComponentRef, createContext, ReactNode, useContext, useEffect, useRef, useState } from 'react';
 import {
   Alert, Animated, FlatList, Linking, Pressable, ScrollView, ScrollViewProps, StatusBar, StyleSheet, Text, View,
   useWindowDimensions,
@@ -82,7 +82,7 @@ export function LazyScrollView({ onScroll, onLayout, onContentSizeChange, ...pro
 }
 /** True once the view has come within about half a screen of the visible area. Outside a LazyScrollView, true at once. */
 export function useInView() {
-  const ref = useRef<View>(null);
+  const ref = useRef<ComponentRef<typeof View>>(null);
   const viewport = useContext(ViewportContext);
   const [seen, setSeen] = useState(!viewport);
   const { height } = useWindowDimensions();
@@ -256,7 +256,7 @@ const s = StyleSheet.create({
   dots: { position: 'absolute', bottom: 10, left: 0, right: 0, flexDirection: 'row', justifyContent: 'center', gap: 5 },
   dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.55)' },
   dotOn: { backgroundColor: '#fff', width: 8, height: 8, borderRadius: 4, marginTop: -1 },
-  viewer: { ...StyleSheet.absoluteFillObject, backgroundColor: '#000' },
+  viewer: { ...StyleSheet.absoluteFill, backgroundColor: '#000' },
   viewerTop: { position: 'absolute', top: 0, left: 0, right: 0, flexDirection: 'row', alignItems: 'center', gap: 12, paddingBottom: 10, backgroundColor: 'rgba(0,0,0,0.45)' },
   viewerTitle: { color: '#fff', fontSize: 17, fontWeight: '800' }, viewerCount: { color: 'rgba(255,255,255,0.75)', fontSize: 13, fontWeight: '600' },
   close: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.16)' },

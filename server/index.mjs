@@ -94,12 +94,20 @@ function photos(list) {
   }));
 }
 
+const timeOf = (point) => point && Number.isInteger(point.day) ? { day: point.day, hour: point.hour ?? 0, minute: point.minute ?? 0 } : undefined;
+function openingPeriods(list) {
+  if (!Array.isArray(list)) return undefined;
+  return list.map(period => ({ open: timeOf(period?.open), close: timeOf(period?.close) })).filter(period => period.open);
+}
+
 function clean(p) {
   return {
     id: p.id, title: p.displayName?.text || p.formattedAddress, address: p.formattedAddress,
     point: p.location, rating: p.rating, reviews: p.userRatingCount,
     open: p.currentOpeningHours?.openNow, close: p.currentOpeningHours?.nextCloseTime,
     hours: p.regularOpeningHours?.weekdayDescriptions, offset: p.utcOffsetMinutes,
+    // Structured hours (day 0 = Sunday, local time), used by the app to check a plan against closing times.
+    periods: openingPeriods(p.regularOpeningHours?.periods),
     map: p.googleMapsUri, website: p.websiteUri, status: p.businessStatus, photos: photos(p.photos),
   };
 }

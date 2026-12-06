@@ -1,0 +1,21 @@
+# Render Blueprint for the Wayfarer API (server/). In Render: New → Blueprint → pick this repository.
+# GOOGLE_PLACES_KEY is entered in Render's dashboard when the Blueprint is created; it is never stored in the repository.
+services:
+  - type: web
+    name: wayfarer-api
+    runtime: node
+    # Free instances sleep after 15 minutes without traffic and take about 30 seconds to wake.
+    # Change to "starter" for an always-on instance.
+    plan: free
+    buildCommand: npm ci --omit=dev
+    startCommand: node server/index.mjs
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      # Render's proxy adds the traveler's address last in X-Forwarded-For, so per-client limits work.
+      - key: TRUST_PROXY
+        value: "1"
+      - key: GOOGLE_PLACES_KEY
+        sync: false
