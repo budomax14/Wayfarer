@@ -499,7 +499,7 @@ function TravelApp() {
   </>;
 
   return <SafeAreaView style={s.shell}>
-    <StatusBar barStyle="dark-content" backgroundColor="#f6f6ef" />
+    <StatusBar barStyle="dark-content" />
     <View style={s.top}>
       <View style={s.brandIcon}><Ionicons name="compass" color="#fff" size={23} /></View>
       <Text style={s.brand}>Wayfarer</Text>

@@ -13,6 +13,7 @@ export default {
   icon: './assets/icon.png',
   plugins: [
     'expo-font',
+    'expo-image',
     // Local notifications only (departure reminders, disruption alerts). No push service is used.
     'expo-notifications',
     ['expo-location', {

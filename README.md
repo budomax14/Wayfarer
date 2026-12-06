@@ -11,7 +11,7 @@ npm ci
 npx expo start
 ```
 
-Use an Expo Go version that supports SDK 55 or create a matching development build. Scan the QR code on a phone on the same network. The sample guides, itinerary, and lodging links work without service credentials. The default iOS map in the sample guide uses Apple Maps. An Android release build needs a Maps SDK key for the embedded map.
+Use an Expo Go version that supports SDK 58 or create a matching development build. Scan the QR code on a phone on the same network. The sample guides, itinerary, and lodging links work without service credentials. The default iOS map in the sample guide uses Apple Maps. An Android release build needs a Maps SDK key for the embedded map.
 
 ## Connect live discovery
 
