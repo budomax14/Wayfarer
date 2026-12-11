@@ -135,16 +135,16 @@ export function StopSheet({ trip, stop, place, next, nextPlace, offset, summary,
           <Button secondary icon="navigate-outline" label="Directions" onPress={() => open(mapPlace(place))} />
           {!!place.website && <Button secondary icon="globe-outline" label="Website" onPress={() => void openInApp(place.website)} />}
         </View>
-        <View style={s.card}>
+        {!place.event && <View style={s.card}>
           <Text style={s.subheading}>Hours of operation</Text>
           {place.hours?.length ? place.hours.map((line, i) => <Text key={i} style={i === hoursIndex ? s.today : s.muted}>{line}</Text>) :
             <Text style={s.muted}>{place.example ? 'Sample place · hours aren’t available.' : 'Google doesn’t list hours for this place.'}</Text>}
           {!!date && closedOn(place, date) && <Text style={s.error}>Usually closed on {weekdays[hoursIndex]}s. Consider moving it to another day.</Text>}
-        </View>
+        </View>}
         <View style={s.card}>
           <Text style={s.subheading}>Tickets</Text>
           {ticket === 'needed' && <View style={s.inline}><Ionicons name="ticket-outline" size={18} color="#a33535" />
-            <Text style={[s.error, s.flex]}>{stop.ticket ? 'Ticket needed. Buy it before you go.' : 'Likely needs a ticket. Check before you go.'}</Text></View>}
+            <Text style={[s.error, s.flex]}>{stop.ticket || place.event ? 'Ticket needed. Buy it before you go.' : 'Likely needs a ticket. Check before you go.'}</Text></View>}
           {ticket === 'have' && <View style={s.inline}><Ionicons name="checkmark-circle" size={18} color="#1d7a46" />
             <Text style={[s.rowTitle, s.flex]}>You have your ticket</Text></View>}
           {ticket === undefined && <Text style={s.muted}>Not sure if this place needs a ticket. Check its website before you go.</Text>}
@@ -159,7 +159,7 @@ export function StopSheet({ trip, stop, place, next, nextPlace, offset, summary,
             <Text style={s.faint}>Use Wayfarer’s guess ({guess === 'needed' ? 'likely needs a ticket' : 'usually free'})</Text></Pressable>}
           {ticket !== 'none' && ticket !== 'have' && <>
             <Button icon="ticket-outline" label="Buy tickets" onPress={() => void openInApp(ticketUrl(place))} />
-            <Text style={s.faint}>{place.website ? 'Opens the place’s official website.' : 'Searches the web for this place’s tickets.'} Buy only from the official site or a seller you trust.</Text>
+            <Text style={s.faint}>{place.event?.url ? 'Opens the event’s page on ' + place.event.source + '.' : place.website ? 'Opens the place’s official website.' : 'Searches the web for this place’s tickets.'} Buy only from the official site or a seller you trust.</Text>
           </>}
         </View>
       </>}

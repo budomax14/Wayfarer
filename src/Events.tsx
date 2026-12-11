@@ -50,6 +50,14 @@ function priceText(price?: { min: number; max?: number; currency?: string }) {
   return price.max && price.max > price.min ? format(price.min) + ' – ' + format(price.max) : 'From ' + format(price.min);
 }
 const statusText: Record<string, string> = { cancelled: 'Cancelled', postponed: 'Postponed', rescheduled: 'Rescheduled', offsale: 'Off sale' };
+/** An event's day, local start time and status for one-line summaries, e.g. "Sat, Dec 12 · 8:00 PM · Postponed". */
+export function eventWhen(e: Place) {
+  const info = e.event;
+  if (!info) return '';
+  const status = info.status && statusText[info.status];
+  return [info.date ? formatDate(info.date) : 'Date to be announced', clockTime(info.time) || 'Time to be announced', status]
+    .filter(Boolean).join('  ·  ');
+}
 
 export function Events({ active, city, stay, tripStart, tripEnd, tripTitle, onSetStay, onAddToTrip }: EventsProps) {
   const today = todayString();

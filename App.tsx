@@ -26,7 +26,7 @@ import { stillNeedsTicket } from './src/tickets';
 import { CoverImage, Gallery, HeroCover, LazyScrollView, PhotoCredit, PhotoViewer, useCover } from './src/photos';
 import { Dining } from './src/Dining';
 import { Transport } from './src/Transport';
-import { Events } from './src/Events';
+import { Events, eventWhen } from './src/Events';
 import { openInApp } from './src/browser';
 import { useDeviceLocation } from './src/location';
 
@@ -217,7 +217,7 @@ function TripRow({ title, place, details, stops, onPress }: {
     <Ionicons name="chevron-forward" size={17} color="#61736c" />
   </Pressable>;
 }
-const summary = (p: Place) => [
+const summary = (p: Place) => p.event ? eventWhen(p) : [
   p.rating !== undefined ? '★ ' + p.rating.toFixed(1) + (p.reviews ? ' (' + p.reviews.toLocaleString() + (p.reviews === 1 ? ' review)' : ' reviews)') : '') :
     p.example ? '' : 'No ratings yet',
   p.example ? 'Sample place' : closing(p),
