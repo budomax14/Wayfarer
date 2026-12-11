@@ -17,6 +17,7 @@ import MapView, { Marker, Polyline, PROVIDER_GOOGLE } from 'react-native-maps';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { addDays, apiUrl, Destination, distance, mapSearch, Place, Point, request, todayString } from './travel';
+import { openInApp } from './browser';
 import { useDeviceLocation } from './location';
 import { CoverImage, LazyScrollView, PhotoCredit, useCover } from './photos';
 import { DateField } from './DatePicker';
@@ -181,7 +182,7 @@ function RentalCard({ r, origin, onPress }: { r: Restaurant; origin: Point; onPr
       <Text style={s.travel}>{formatMiles(distanceMiles(origin, r.point))} away</Text>
       {!!r.address && <Text style={s.muted}>{r.address}</Text>}
       <View style={s.buttonRow}>
-        {!!r.website && <Pressable accessibilityRole="link" onPress={() => openUrl(r.website)} style={s.smallButton}>
+        {!!r.website && <Pressable accessibilityRole="link" onPress={() => void openInApp(r.website)} style={s.smallButton}>
           <Ionicons name="globe-outline" size={15} color="#fff" /><Text style={s.smallButtonText}>Book on {domain(r.website)}</Text></Pressable>}
         {!!call && <Pressable accessibilityRole="link" onPress={() => openUrl(call)} style={[s.smallButton, s.smallSecondary]}>
           <Ionicons name="call-outline" size={15} color={green} /><Text style={s.smallSecondaryText}>{r.phone ?? 'Call'}</Text></Pressable>}
@@ -610,7 +611,7 @@ export function Transport({ active, city, stay, onSetStay, liveMap, googleProvid
         {!!o.pickup?.name && <Text style={s.faint}>Pickup: {o.pickup.name}{o.dropoff?.name ? ' · Return: ' + o.dropoff.name : ''}</Text>}
         {!!o.requirements?.length && <Text style={s.faint}>{o.requirements.join(' · ')}</Text>}
         <Text style={s.faint}>Quoted by {o.provider}</Text>
-        {!!o.bookingUrl && <Button label={'Reserve with ' + o.provider} onPress={() => openUrl(o.bookingUrl)} />}
+        {!!o.bookingUrl && <Button label={'Reserve with ' + o.provider} onPress={() => void openInApp(o.bookingUrl)} />}
       </View>)}
     </View>
     <Text style={s.subheading}>Rental agencies near {originLabel}</Text>

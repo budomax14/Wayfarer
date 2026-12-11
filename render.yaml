@@ -19,3 +19,6 @@ services:
         value: "1"
       - key: GOOGLE_PLACES_KEY
         sync: false
+      # Events tab. Free key from developer.ticketmaster.com; enter it in Render's dashboard.
+      - key: TICKETMASTER_KEY
+        sync: false

@@ -69,6 +69,12 @@ Storage: Google's terms don't allow storing Places photos or photo references be
 
 **Storage and Google's policies.** Restaurant data, photos, reviews and travel times are kept in memory for the app session only. The device stores favorites and trip stops as place IDs, which Google allows keeping indefinitely. Screens with Places content show the Google Maps attribution, photos show their authors, and reviews show the reviewer's name and photo linked to their Google Maps profile.
 
+## Events (Events tab)
+
+The Events tab lists concerts, comedy, theater and musicals, arts, sports and family shows near the traveler's stay (or the city center), filtered by kind, distance (3 to 30 mi) and dates: the current trip's dates, the next 7 or 30 days, or any time. Each event shows its date and local start time, venue, distance, price range when the provider gives one, and a Cancelled or Postponed badge when it applies. **Get tickets** opens the event's ticket page; **Add to trip** saves it on the day it happens when the trip has dates, otherwise on the selected day. Saved events are stored whole on the trip and count as needing a ticket.
+
+Listings come from the Ticketmaster Discovery API through `server/events.mjs` (`POST /events`). Get a free key at developer.ticketmaster.com (default quota 5,000 calls a day, 5 per second) and set `TICKETMASTER_KEY` on the server: in `.env` for local development, and in the Render dashboard for the hosted API. Without it the tab says events aren't connected. Each search or **Show more events** tap is one call and counts toward the general search rate limit. Small local events that aren't sold through Ticketmaster's platforms won't appear.
+
 ## Getting around (Transport tab)
 
 The Transport tab has four sections. Each one can search near the traveler (location permission is requested "while using the app"), a hotel, Airbnb, airport or any address chosen through the place picker, or the destination.

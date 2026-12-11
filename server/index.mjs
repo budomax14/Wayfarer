@@ -1,5 +1,6 @@
 import http from 'node:http';
 import { createTransit } from './transit.mjs';
+import { createEvents } from './events.mjs';
 
 const key = process.env.GOOGLE_PLACES_KEY;
 const port = Number(process.env.PORT || 8787);
@@ -8,7 +9,7 @@ const base = 'https://places.googleapis.com/v1/places';
 // Each image is billed separately (Place Photos) and only when the app actually displays it.
 const basic = 'id,displayName,formattedAddress,location,googleMapsUri';
 const core = basic + ',photos';
-const details = core + ',rating,userRatingCount,currentOpeningHours,regularOpeningHours,utcOffsetMinutes,websiteUri,businessStatus';
+const details = core + ',rating,userRatingCount,currentOpeningHours,regularOpeningHours,utcOffsetMinutes,websiteUri,businessStatus,types';
 const mask = (fields) => fields.split(',').map(field => 'places.' + field).join(',');
 const attractionTypes = {
   Attractions: 'tourist_attraction', Museums: 'museum', Food: 'restaurant', Outdoors: 'park',
@@ -109,6 +110,8 @@ function clean(p) {
     // Structured hours (day 0 = Sunday, local time), used by the app to check a plan against closing times.
     periods: openingPeriods(p.regularOpeningHours?.periods),
     map: p.googleMapsUri, website: p.websiteUri, status: p.businessStatus, photos: photos(p.photos),
+    // Place types (Essentials tier, no extra cost); the app uses them to guess whether a ticket is needed.
+    types: Array.isArray(p.types) ? p.types.slice(0, 20) : undefined,
   };
 }
 
@@ -446,9 +449,12 @@ const transit = createTransit({
   key, fail, location, googleRaw, distanceKm, cleanPlace: cleanRestaurant, limiter, clientAddress, searchLimit: limit,
 });
 
+const events = createEvents({ fail, location, searchLimit: limit, clientAddress });
+
 async function handle(req) {
   const path = new URL(req.url, 'http://localhost').pathname;
-  if (path === '/health' && req.method === 'GET') return { configured: Boolean(key) };
+  if (path === '/health' && req.method === 'GET') return { configured: Boolean(key), events: Boolean(process.env.TICKETMASTER_KEY?.trim()) };
+  if (path === '/events' && req.method === 'POST') return events(await read(req), req);
   if (path.startsWith('/transit/') || path.startsWith('/rentals')) {
     const result = await transit(path, req, read);
     if (result !== undefined) return result;
