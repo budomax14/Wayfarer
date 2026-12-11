@@ -9,8 +9,17 @@ export type Place = {
   /** Regular opening hours from Google, local time, day 0 = Sunday. A period without `close` is open 24 hours. */
   periods?: { open: OpenTime; close?: OpenTime }[];
   map?: string; website?: string; status?: string; example?: boolean;
+  /** Google place types (e.g. "museum"), used to guess whether a ticket is needed. */
+  types?: string[];
   /** Live places only. Kept in memory for the session; never saved to the device. */
   photos?: Photo[];
+  /** Set for a ticketed event (concert, show, game). Events are saved whole on a trip, since they can't be re-fetched from Google. */
+  event?: EventInfo;
+};
+/** A live event from a ticketing provider. Dates and times are the venue's local time. */
+export type EventInfo = {
+  date?: string; time?: string; startsAt?: string; status?: string; venue?: string; kind?: string; genre?: string;
+  url?: string; image?: string; price?: { min: number; max?: number; currency?: string }; source: string;
 };
 export type OpenTime = { day: number; hour: number; minute: number };
 export type Destination = Place & { region?: string };
@@ -24,7 +33,11 @@ export type Saved = {
   spend?: number;
   /** When the traveler chose to leave this stop (ms since epoch). Its leave reminder and the next stop's head-out reminder are dropped. */
   left?: number;
+  /** The traveler's ticket choice. Unset means the app's guess from the place type is used. */
+  ticket?: TicketStatus;
 };
+/** 'needed': a ticket is needed and not bought yet; 'have': the traveler has it; 'none': no ticket needed. */
+export type TicketStatus = 'none' | 'needed' | 'have';
 /**
  * A trip to one destination. Live (Google) destinations and stops are stored by place ID only and
  * re-fetched when needed; sample destinations are stored whole in `example`.
@@ -275,8 +288,10 @@ export function removeDay(trip: Trip, day: number): Trip {
 export function addStop(trip: Trip, place: Place, day: number): Trip {
   // Saving a place again (e.g. to another day) keeps the times already set for it.
   const old = trip.stops.find(item => item.id === place.id);
-  const stop: Saved = { id: place.id, day: Math.min(Math.max(1, day), tripDays(trip)), example: place.example ? place : undefined,
-    ...(old?.depart ? { depart: old.depart } : {}), ...(old?.leave ? { leave: old.leave } : {}), ...(old?.spend ? { spend: old.spend } : {}) };
+  // Sample places and events are stored whole; live Google places are stored by ID and re-fetched.
+  const stop: Saved = { id: place.id, day: Math.min(Math.max(1, day), tripDays(trip)), example: place.example || place.event ? place : undefined,
+    ...(old?.depart ? { depart: old.depart } : {}), ...(old?.leave ? { leave: old.leave } : {}), ...(old?.spend ? { spend: old.spend } : {}),
+    ...(old?.ticket ? { ticket: old.ticket } : {}) };
   return { ...trip, stops: [...trip.stops.filter(item => item.id !== place.id), stop] };
 }
 export const removeStop = (trip: Trip, id: string): Trip => ({ ...trip, stops: trip.stops.filter(item => item.id !== id) });

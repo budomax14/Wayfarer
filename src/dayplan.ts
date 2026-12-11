@@ -8,6 +8,7 @@
  */
 import { addDays, distance, formatTime, momentOf, moveStopToDay, tripDays, validTime } from './travel';
 import type { Place, Point, Saved, Trip, TripReminder } from './travel';
+import { stillNeedsTicket } from './tickets';
 
 export type Problem =
   | { kind: 'closed-day' }
@@ -173,6 +174,7 @@ export function orderByRoute(trip: Trip, day: number, start: Point, placeOf: (st
  * Every reminder a dated trip needs: head out to a place (the times the traveler set), leave a place
  * (set, or worked out from the time to spend), and "running behind?" before the latest time to leave
  * for the next place to make it before it closes. Leaving a place early drops its remaining reminders.
+ * Also, at 6 PM the day before, a reminder to buy the tickets still needed for that day's places.
  */
 export function tripReminders(trip: Trip, tripName: string, name: (stop: Saved) => string | undefined,
   offset: number | undefined, helpers: PlanHelpers, now = Date.now()): TripReminder[] {
@@ -182,6 +184,13 @@ export function tripReminders(trip: Trip, tripName: string, name: (stop: Saved) 
     const date = addDays(trip.start, day - 1);
     const at = (minutes: number) => momentOf(date, '00:00', offset) + minutes * 60000;
     const slots = planDay(trip, day, helpers);
+    const ticketsNeeded = slots.filter(({ stop }) => stillNeedsTicket(stop, helpers.placeOf(stop))).map(({ stop }) => name(stop) ?? 'a place');
+    if (ticketsNeeded.length) result.push({
+      key: trip.id + ':tickets:' + day, tripId: trip.id, at: at(-6 * 60),
+      title: 'Tickets for tomorrow',
+      body: tripName + ' · Day ' + day + '. You still need tickets for ' +
+        (ticketsNeeded.length > 1 ? ticketsNeeded.slice(0, -1).join(', ') + ' and ' + ticketsNeeded[ticketsNeeded.length - 1] : ticketsNeeded[0]) + '.',
+    });
     slots.forEach((slot, i) => {
       const { stop } = slot;
       const here = name(stop) ?? 'your next stop';

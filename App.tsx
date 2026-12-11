@@ -9,7 +9,7 @@ import { Ionicons } from '@expo/vector-icons';
 import MapView, { Marker, PROVIDER_GOOGLE } from 'react-native-maps';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
 import {
-  addDay, addDays, addStop, apiUrl, applySuggestions, suggestPlan, Suggestion, categories, Category, checkTripDates, closing, dayLabel, Destination, destinations,
+  addDay, addDays, addStop, apiUrl, dayDiff, applySuggestions, suggestPlan, Suggestion, categories, Category, checkTripDates, closing, dayLabel, Destination, destinations,
   distance, examples, ExplorePage, lodgingUrl, mergePlaces, PageCursor, Sort, sortPlaces, sorts, mapPlace, mapSearch, migrateV1, moveStopToDay, newId, Place, reason, recommended,
   removeDay, removeStop, reorderStop, request, todayString, Trip, tripDates, tripDays, withDates,
   Saved, checkStopTimes, formatTime, TripReminder,
@@ -22,11 +22,15 @@ import {
 import { DateField, TimeField } from './src/DatePicker';
 import { notificationsAllowed, syncTripReminders } from './src/reminders';
 import { StopSheet } from './src/StopSheet';
+import { stillNeedsTicket } from './src/tickets';
 import { CoverImage, Gallery, HeroCover, LazyScrollView, PhotoCredit, PhotoViewer, useCover } from './src/photos';
 import { Dining } from './src/Dining';
 import { Transport } from './src/Transport';
+import { Events } from './src/Events';
+import { openInApp } from './src/browser';
+import { useDeviceLocation } from './src/location';
 
-type Tab = 'Explore' | 'Dining' | 'Map' | 'Itinerary' | 'Transport' | 'Stays';
+type Tab = 'Explore' | 'Dining' | 'Events' | 'Map' | 'Itinerary' | 'Transport' | 'Stays';
 type Icon = keyof typeof Ionicons.glyphMap;
 /** The trip form. `stops` is a draft of the trip's places and their times, saved with the trip. */
 type Editor = {
@@ -48,7 +52,7 @@ const STORAGE_KEY = 'wayfarer-trips-v2';
 const LEGACY_KEY = 'wayfarer-itineraries-v1';
 const BACKUP_KEY = 'wayfarer-trips-v2-unreadable';
 const tabs: [Tab, Icon][] = [
-  ['Explore', 'compass-outline'], ['Dining', 'restaurant-outline'], ['Map', 'map-outline'], ['Itinerary', 'calendar-outline'],
+  ['Explore', 'compass-outline'], ['Dining', 'restaurant-outline'], ['Events', 'ticket-outline'], ['Map', 'map-outline'], ['Itinerary', 'calendar-outline'],
   ['Transport', 'train-outline'], ['Stays', 'bed-outline'],
 ];
 const categoryIcons: Record<Category, Icon> = {
@@ -168,6 +172,14 @@ function PlanNote({ slot, weekday, fits, onMove }: { slot: Slot; weekday?: strin
     </View>}
   </>;
 }
+/** Shown on a planned place that needs a ticket the traveler doesn't have yet. */
+function TicketNote({ onOpen }: { onOpen?: () => void }) {
+  return <View style={s.warning}>
+    <Ionicons name="ticket-outline" size={18} color="#a33535" />
+    <Text style={[s.error, s.flex]}>Ticket needed. Buy it before you go.</Text>
+    {onOpen && <Action small label="Tickets" onPress={onOpen} />}
+  </View>;
+}
 /** A tappable place with its cover photo. `photo={false}` shows an icon instead (used for transit stops). */
 function PlaceRow({ place, icon = 'location-outline', note, detail, onPress, photo = true }: {
   place: Place; icon?: Icon; note?: string; detail?: string; onPress?: () => void; photo?: boolean;
@@ -222,6 +234,9 @@ function TravelApp() {
   // Transport also stays mounted, so saved-route checks and live boards keep their state.
   const [transportOpened, setTransportOpened] = useState(false);
   useEffect(() => { if (tab === 'Transport') setTransportOpened(true); }, [tab]);
+  // Events also stays mounted so its results survive tab switches.
+  const [eventsOpened, setEventsOpened] = useState(false);
+  useEffect(() => { if (tab === 'Events') setEventsOpened(true); }, [tab]);
   const [category, setCategory] = useState<Category>('Attractions');
   const [livePlaces, setLivePlaces] = useState<Place[]>();
   const [loading, setLoading] = useState(false);
@@ -243,6 +258,10 @@ function TravelApp() {
   const [searchError, setSearchError] = useState('');
   const [searching, setSearching] = useState(false);
   const [stay, setStay] = useState<Place>();
+  // The traveler's live position on the Map tab, and a request to center the map on it once it is known.
+  const { loc, locate, blocked, openSettings } = useDeviceLocation();
+  const mapRef = useRef<MapView>(null);
+  const centerOnMe = useRef(false);
   const [trips, setTrips] = useState<Trip[]>([]);
   const [activeTripId, setActiveTripId] = useState<string>();
   const [editor, setEditor] = useState<Editor>();
@@ -390,7 +409,7 @@ function TravelApp() {
 
   // Live stops and trip destinations are saved by place ID only; fetch their details when the itinerary is shown.
   useEffect(() => {
-    if (tab !== 'Itinerary' || !apiUrl) return;
+    if ((tab !== 'Itinerary' && tab !== 'Map') || !apiUrl) return;
     const controller = new AbortController();
     const wanted = [
       ...(trip?.stops ?? []).filter(item => !item.example).map(item => item.id),
@@ -514,6 +533,14 @@ function TravelApp() {
     });
   }, [sheet, editor?.stops, tab, trip, cache]);
 
+  // Show the traveler's live position when the Map tab opens.
+  useEffect(() => { if (tab === 'Map') void locate(true); }, [tab, locate]);
+  useEffect(() => {
+    if (!centerOnMe.current || loc.state !== 'ready' || !loc.point) return;
+    centerOnMe.current = false;
+    mapRef.current?.animateToRegion({ ...loc.point, latitudeDelta: 0.02, longitudeDelta: 0.02 }, 500);
+  }, [loc]);
+
   // Offer the active trip's dates as the default lodging search.
   useEffect(() => {
     if (trip?.start && trip.end && trip.start >= todayString() && trip.end > trip.start) {
@@ -581,6 +608,22 @@ function TravelApp() {
       setActiveTripId(created.id);
     }
     setSelected(undefined); setTab('Itinerary');
+  }
+  /** Saves an event on the day it happens when the trip's dates include it, else on the chosen day. */
+  function saveEvent(event: Place) {
+    if (!hydrated) return;
+    const date = event.event?.date;
+    const onDay = (t: Trip) => t.start && date && date >= t.start && (!t.end || date <= t.end) ? dayDiff(t.start, date) + 1 : undefined;
+    if (trip) {
+      const target = onDay(trip) ?? day;
+      updateTrip(trip.id, t => addStop(t, event, target));
+      setPlanDay(String(target));
+    } else {
+      const created = addStop(blankTrip(), event, 1);
+      setTrips(old => [...old, created]);
+      setActiveTripId(created.id); setPlanDay('1');
+    }
+    setTab('Itinerary');
   }
   function openTrip(t: Trip) {
     setActiveTripId(t.id); setPlanDay('1');
@@ -713,7 +756,7 @@ function TravelApp() {
     if (!from || !to || from < todayString() || to <= from || guests < 1 || guests > 16) {
       setLodgingError('Choose a check-in date from today on and a later check-out date.'); return;
     }
-    setLodgingError(''); open(lodgingUrl(provider, cityLabel, from, to, String(guests)));
+    setLodgingError(''); void openInApp(lodgingUrl(provider, cityLabel, from, to, String(guests)));
   }
 
   const expoGo = Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
@@ -723,6 +766,24 @@ function TravelApp() {
   // Google's terms only allow Places content on a Google map: on iOS that needs the Google Maps SDK key.
   const liveMap = Boolean(googleOnIos) || (Platform.OS === 'android' && Boolean(expoGo || Constants.expoConfig?.extra?.androidMapEnabled));
   const visibleItems = trip ? trip.stops.filter(item => item.day === day) : [];
+  // Every stop of the active trip, pinned on the Map tab. Live places only go on a Google map.
+  const tripPins = (trip?.stops ?? []).flatMap(stop => {
+    const place = placeOfStop(stop);
+    return place && (place.example || liveMap) ? [{ stop, place }] : [];
+  });
+  function fitAllPins() {
+    const points = [...places.map(p => p.point), ...tripPins.map(p => p.place.point),
+      ...(stay ? [stay.point] : []), ...(loc.state === 'ready' && loc.point ? [loc.point] : [])];
+    if (points.length) mapRef.current?.fitToCoordinates(points, { edgePadding: { top: 50, right: 50, bottom: 50, left: 50 }, animated: true });
+  }
+  function showMyLocation() {
+    if (blocked) { openSettings(); return; }
+    if (loc.state === 'ready' && loc.point) {
+      mapRef.current?.animateToRegion({ ...loc.point, latitudeDelta: 0.02, longitudeDelta: 0.02 }, 500); return;
+    }
+    centerOnMe.current = true;
+    void locate(true);
+  }
   // The active day's worked-out times and closing-time checks.
   const daySlots: Slot[] = trip ? planTripDay(trip, day, planHelpers(trip)) : [];
   const demoStay: Place = { id: 'sample-stay', title: 'Sample stay near Toronto Union Station', point: { latitude: 43.644, longitude: -79.391 }, example: true };
@@ -768,7 +829,11 @@ function TravelApp() {
       <Transport active={tab === 'Transport'} city={city} stay={stay} onSetStay={() => changePicker('address')}
         liveMap={liveMap} googleProvider={Boolean(googleOnIos)} />
     </View>}
-    {tab !== 'Dining' && tab !== 'Transport' && <LazyScrollView style={s.flex} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" key={tab}>
+    {eventsOpened && <View style={[s.flex, tab !== 'Events' && s.hidden]}>
+      <Events active={tab === 'Events'} city={city} stay={stay} onSetStay={() => changePicker('address')}
+        tripStart={trip?.start} tripEnd={trip?.end} tripTitle={trip ? tripName(trip) : 'a new trip'} onAddToTrip={saveEvent} />
+    </View>}
+    {tab !== 'Dining' && tab !== 'Transport' && tab !== 'Events' && <LazyScrollView style={s.flex} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" key={tab}>
       {tab === 'Explore' && <>
         <HeroCover key={city.id} place={city} style={s.heroImage}>
           <View style={s.hero}>
@@ -805,12 +870,26 @@ function TravelApp() {
       {tab === 'Map' && <>
         <Text style={s.heading}>Explore the map</Text>
         {filters}
-        {mapEnabled ? <MapView provider={googleOnIos ? PROVIDER_GOOGLE : undefined}
-          key={city.id + category} style={s.map} initialRegion={{ ...city.point, latitudeDelta: 0.09, longitudeDelta: 0.09 }}
-          accessibilityLabel={'Map of ' + city.title}>
-          {places.map(place => <Marker key={place.id} coordinate={place.point} title={place.title} onPress={() => setSelected(place)} />)}
-          {stay && (stay.example || Platform.OS === 'android' || googleOnIos) && <Marker coordinate={stay.point} title="Your stay" pinColor="#ce7b40" />}
-        </MapView> : <Action label={'Open map of ' + city.title} onPress={() => open(mapSearch(cityLabel))} />}
+        {mapEnabled ? <View>
+          <MapView ref={mapRef} provider={googleOnIos ? PROVIDER_GOOGLE : undefined}
+            key={city.id + category} style={s.map} initialRegion={{ ...city.point, latitudeDelta: 0.09, longitudeDelta: 0.09 }}
+            showsUserLocation={loc.state === 'ready'} showsMyLocationButton={false} toolbarEnabled={false}
+            accessibilityLabel={'Map of ' + city.title}>
+            {places.map(place => <Marker key={place.id} coordinate={place.point} title={place.title} onPress={() => setSelected(place)} />)}
+            {tripPins.map(({ stop, place }) => <Marker key={'trip-' + stop.id} coordinate={place.point} pinColor="#1f5fa8"
+              title={place.title} description={'Day ' + stop.day + ' of your trip'} onPress={() => setSelected(place)} />)}
+            {stay && (stay.example || Platform.OS === 'android' || googleOnIos) && <Marker coordinate={stay.point} title="Your stay" pinColor="#ce7b40" />}
+          </MapView>
+          <View style={s.mapButtons}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Show all pins" onPress={fitAllPins} style={s.mapButton}>
+              <Ionicons name="scan-outline" size={20} color={green} />
+            </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="Center on my location" onPress={showMyLocation} style={s.mapButton}>
+              <Ionicons name={loc.state === 'ready' ? 'locate' : 'locate-outline'} size={20} color={green} />
+            </Pressable>
+          </View>
+        </View> : <Action label={'Open map of ' + city.title} onPress={() => open(mapSearch(cityLabel))} />}
+        {mapEnabled && <Text style={s.muted}>Red: {category} · Blue: your trip stops · Orange: your stay{loc.state === 'ready' ? ' · Dot: you' : ''}</Text>}
         {loading && <ActivityIndicator color={green} />}
         {!!exploreError && <Text style={s.error}>{exploreError}</Text>}
         {sortPlaces(places, sort).map(place => <PlaceRow key={place.id} place={place} note={summary(place)} onPress={() => setSelected(place)} />)}
@@ -881,6 +960,7 @@ function TravelApp() {
               {slot && <PlanNote slot={slot} weekday={weekdayOf(trip, day)}
                 fits={slot.problem ? dayThatFits(trip, item.id, planHelpers(trip)) : undefined}
                 onMove={d => { updateTrip(trip.id, t => moveStopToDay(t, item.id, d)); setPlanDay(String(d)); }} />}
+              {place && stillNeedsTicket(item, place) && <TicketNote onOpen={() => setSheet(item.id)} />}
               <View style={s.chips}>
                 {!!index && <Action small secondary label="Move up" onPress={() => updateTrip(trip.id, t => reorderStop(t, item.id, -1))} />}
                 {index + 1 < visibleItems.length && <Action small secondary label="Move down" onPress={() => updateTrip(trip.id, t => reorderStop(t, item.id, 1))} />}
@@ -1156,6 +1236,7 @@ function TravelApp() {
                 {!!problem && <Text style={s.error}>{problem}</Text>}
                 {slot && <PlanNote slot={slot} weekday={weekdayOf(draft, stop.day)}
                   fits={slot.problem ? dayThatFits(draft, stop.id, helpers) : undefined} onMove={d => moveDraftStop(stop.id, d)} />}
+                {place && stillNeedsTicket(stop, place) && <TicketNote />}
               </View>;
             })}
             </>;
@@ -1232,7 +1313,10 @@ const s = StyleSheet.create({
   stepper: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   stepButton: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#e7eee2', alignItems: 'center', justifyContent: 'center' },
   stepValue: { minWidth: 28, textAlign: 'center', color: '#193a32', fontSize: 18, fontWeight: '800' }, dim: { opacity: 0.35 },
-  map: { height: 330, width: '100%', borderRadius: 18 }, attribution: { color: '#5a6965', fontSize: 12, fontWeight: '700', alignSelf: 'flex-end' },
+  map: { height: 330, width: '100%', borderRadius: 18 },
+  mapButtons: { position: 'absolute', right: 10, top: 10, gap: 8 },
+  mapButton: { width: 40, height: 40, borderRadius: 20, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center',
+    shadowColor: '#000', shadowOpacity: 0.15, shadowRadius: 4, shadowOffset: { width: 0, height: 1 }, elevation: 3 }, attribution: { color: '#5a6965', fontSize: 12, fontWeight: '700', alignSelf: 'flex-end' },
   nav: { flexDirection: 'row', backgroundColor: '#fff', borderTopWidth: 1, borderColor: '#e7ebe3', paddingVertical: 8 },
   navItem: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 3 },
   navIcon: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 20 }, navActive: { backgroundColor: '#e4eddd' },

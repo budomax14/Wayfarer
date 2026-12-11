@@ -12,10 +12,16 @@ import {
 import { clock, directionsTo, formatMeters, formatSeconds, googleTravelMode, modeIcon, money, RouteOption } from './transit';
 import { Gallery, PhotoViewer } from './photos';
 import { TimeField } from './DatePicker';
+import { guessTicket, setTicket, ticketStatus, ticketUrl } from './tickets';
+import type { TicketStatus } from './travel';
+import { openInApp } from './browser';
 
 const green = '#123b34';
 const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const modeName = (mode: string) => mode === 'Walk' ? 'Walking' : mode === 'Cycle' ? 'Cycling' : mode === 'Drive' ? 'Driving' : mode;
+const ticketChoices: { value: TicketStatus; label: string }[] = [
+  { value: 'none', label: 'Not needed' }, { value: 'needed', label: 'Needed' }, { value: 'have', label: 'I have my ticket' },
+];
 const isTransit = (mode: string) => !['Walk', 'Cycle', 'Drive', 'Car rental'].includes(mode);
 
 function open(url: string) {
@@ -108,6 +114,8 @@ export function StopSheet({ trip, stop, place, next, nextPlace, offset, summary,
   const choices = routes ? travelChoices(routes) : undefined;
   const nextName = nextPlace?.title ?? 'the next place';
   const km = from && to ? distance(from, to) : undefined;
+  const ticket = ticketStatus(stop, place);
+  const guess = guessTicket(place);
   const changed = depart !== (stop.depart ?? '') || leave !== (stop.leave ?? '');
 
   return <>
@@ -125,13 +133,34 @@ export function StopSheet({ trip, stop, place, next, nextPlace, offset, summary,
           <Text style={[s.body, s.flex]}>{place.address}</Text></View>}
         <View style={s.buttons}>
           <Button secondary icon="navigate-outline" label="Directions" onPress={() => open(mapPlace(place))} />
-          {!!place.website && <Button secondary icon="globe-outline" label="Website" onPress={() => open(place.website!)} />}
+          {!!place.website && <Button secondary icon="globe-outline" label="Website" onPress={() => void openInApp(place.website)} />}
         </View>
         <View style={s.card}>
           <Text style={s.subheading}>Hours of operation</Text>
           {place.hours?.length ? place.hours.map((line, i) => <Text key={i} style={i === hoursIndex ? s.today : s.muted}>{line}</Text>) :
             <Text style={s.muted}>{place.example ? 'Sample place · hours aren’t available.' : 'Google doesn’t list hours for this place.'}</Text>}
           {!!date && closedOn(place, date) && <Text style={s.error}>Usually closed on {weekdays[hoursIndex]}s. Consider moving it to another day.</Text>}
+        </View>
+        <View style={s.card}>
+          <Text style={s.subheading}>Tickets</Text>
+          {ticket === 'needed' && <View style={s.inline}><Ionicons name="ticket-outline" size={18} color="#a33535" />
+            <Text style={[s.error, s.flex]}>{stop.ticket ? 'Ticket needed. Buy it before you go.' : 'Likely needs a ticket. Check before you go.'}</Text></View>}
+          {ticket === 'have' && <View style={s.inline}><Ionicons name="checkmark-circle" size={18} color="#1d7a46" />
+            <Text style={[s.rowTitle, s.flex]}>You have your ticket</Text></View>}
+          {ticket === undefined && <Text style={s.muted}>Not sure if this place needs a ticket. Check its website before you go.</Text>}
+          {ticket === 'none' && !stop.ticket && <Text style={s.muted}>Usually free to visit. Change this if it needs a ticket.</Text>}
+          <View style={s.chips}>{ticketChoices.map(choice =>
+            <Pressable key={choice.value} accessibilityRole="button" accessibilityState={{ selected: ticket === choice.value }}
+              onPress={() => onUpdate(t => setTicket(t, stop.id, choice.value))}
+              style={[s.chip, ticket === choice.value && s.chipOn]}>
+              <Text style={ticket === choice.value ? s.chipTextOn : s.chipText}>{choice.label}</Text>
+            </Pressable>)}</View>
+          {!!stop.ticket && guess !== undefined && <Pressable accessibilityRole="button" onPress={() => onUpdate(t => setTicket(t, stop.id, undefined))}>
+            <Text style={s.faint}>Use Wayfarer’s guess ({guess === 'needed' ? 'likely needs a ticket' : 'usually free'})</Text></Pressable>}
+          {ticket !== 'none' && ticket !== 'have' && <>
+            <Button icon="ticket-outline" label="Buy tickets" onPress={() => void openInApp(ticketUrl(place))} />
+            <Text style={s.faint}>{place.website ? 'Opens the place’s official website.' : 'Searches the web for this place’s tickets.'} Buy only from the official site or a seller you trust.</Text>
+          </>}
         </View>
       </>}
 

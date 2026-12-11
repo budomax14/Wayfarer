@@ -17,6 +17,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useDeviceLocation } from './location';
 import { apiUrl, Destination, distance, examples, mapSearch, Place, Point, request } from './travel';
+import { openInApp } from './browser';
 import { CoverImage, Gallery, LazyScrollView, PhotoCredit, PhotoViewer, useCover } from './photos';
 import {
   CUISINES, Diet, DIETS, directionsUrl, distanceMiles, filterRestaurants, formatDuration, formatMiles, LocalFilters, Meal,
@@ -165,7 +166,7 @@ function RestaurantCard({ r, origin, originLabel, time, routesOff, requestTime, 
         {!!call && <Pressable accessibilityRole="link" accessibilityLabel={'Call ' + r.title} onPress={() => openUrl(call)} style={s.contact} hitSlop={6}>
           <Ionicons name="call-outline" size={14} color={green} /><Text style={s.contactText}>{r.phone ?? r.intlPhone}</Text>
         </Pressable>}
-        {!!r.website && <Pressable accessibilityRole="link" accessibilityLabel={'Website of ' + r.title} onPress={() => openUrl(r.website)} style={[s.contact, s.flexShrink]} hitSlop={6}>
+        {!!r.website && <Pressable accessibilityRole="link" accessibilityLabel={'Website of ' + r.title} onPress={() => void openInApp(r.website)} style={[s.contact, s.flexShrink]} hitSlop={6}>
           <Ionicons name="globe-outline" size={14} color={green} /><Text style={s.contactText} numberOfLines={1}>{domain(r.website)}</Text>
         </Pressable>}
       </View>}
@@ -426,7 +427,7 @@ export function Dining(props: DiningProps) {
     const call = phoneLink(r);
     const buttons: { text: string; onPress?: () => void; style?: 'cancel' }[] = [];
     if (call) buttons.push({ text: 'Call to reserve', onPress: () => openUrl(call) });
-    else if (r.website) buttons.push({ text: 'Restaurant website', onPress: () => openUrl(r.website) });
+    else if (r.website) buttons.push({ text: 'Restaurant website', onPress: () => void openInApp(r.website) });
     buttons.push({ text: 'Google Maps', onPress: () => openUrl(r.links?.place ?? r.map ?? mapSearch(r.title + ', ' + (r.address ?? ''))) });
     buttons.push({ text: 'Cancel', style: 'cancel' });
     Alert.alert('Reserve a table', 'Google lists ' + r.title + ' as taking reservations. Book with the restaurant directly, ' +
@@ -709,7 +710,7 @@ function Details({ r, state, origin, originLabel, directionsFrom, time, routesOf
     <View style={s.actions}>
       <IconAction icon="navigate" label="Directions" onPress={() => openUrl(directionsUrl(r, directionsFrom, walkable ? 'walking' : 'driving'))} />
       <IconAction icon="call" label={call ? 'Call' : 'No phone'} disabled={!call} onPress={() => openUrl(call)} />
-      <IconAction icon="globe-outline" label={r.website ? 'Website' : 'No website'} disabled={!r.website} onPress={() => openUrl(r.website)} />
+      <IconAction icon="globe-outline" label={r.website ? 'Website' : 'No website'} disabled={!r.website} onPress={() => void openInApp(r.website)} />
       <IconAction icon={favorite ? 'heart' : 'heart-outline'} label={favorite ? 'Saved' : 'Save'} on={favorite} onPress={onFavorite} />
     </View>
     {r.reservable === true && <Button icon="calendar-outline" label="Reserve a table" onPress={onReserve} />}
@@ -720,7 +721,7 @@ function Details({ r, state, origin, originLabel, directionsFrom, time, routesOf
         <Ionicons name="location-outline" size={19} color={green} /><Text style={[s.body, s.flex]}>{r.address}</Text></Pressable>}
       {!!call && <Pressable accessibilityRole="link" onPress={() => openUrl(call)} style={s.infoRow}>
         <Ionicons name="call-outline" size={19} color={green} /><Text style={[s.body, s.flex]}>{r.phone ?? r.intlPhone}</Text></Pressable>}
-      {!!r.website && <Pressable accessibilityRole="link" onPress={() => openUrl(r.website)} style={s.infoRow}>
+      {!!r.website && <Pressable accessibilityRole="link" onPress={() => void openInApp(r.website)} style={s.infoRow}>
         <Ionicons name="globe-outline" size={19} color={green} /><Text style={[s.linkBody, s.flex]} numberOfLines={1}>{domain(r.website)}</Text></Pressable>}
       {time?.drive !== undefined && <View style={s.infoRow}><Ionicons name="car-outline" size={19} color={green} />
         <Text style={[s.body, s.flex]}>{formatDuration(time.drive)} drive{time.driveMeters ? ' · ' + formatMiles(time.driveMeters / 1000 / MILE_KM) + ' by road' : ''}</Text></View>}
